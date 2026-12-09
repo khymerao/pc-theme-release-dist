@@ -6,6 +6,7 @@ namespace ProCoders\ThemeRelease\Core\Security;
 
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\Keys;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
 
@@ -113,7 +114,7 @@ final class Secrets
         if ($this->constantDefined(SecretKind::WebhookSecret)) {
             return $this->constantValue(SecretKind::WebhookSecret);
         }
-        if (SecretSource::None !== $this->themeSecretState($stylesheet, $repo)) {
+        if (SecretSource::None !== $this->itemSecretState($stylesheet, $repo)) {
             return $this->themePlain($stylesheet, $repo);
         }
 
@@ -121,14 +122,14 @@ final class Secrets
     }
 
     /** The theme's own secret: None, Database (usable) or Undecryptable (salts changed, or written for another slot). */
-    public function themeSecretState(string $stylesheet, string $repo): SecretSource
+    public function itemSecretState(string $key, string $repo): SecretSource
     {
-        $stored = $this->themeCiphers()[$stylesheet] ?? null;
+        $stored = $this->itemCiphers($key)[$key] ?? null;
         if (! is_string($stored) || '' === $stored) {
             return SecretSource::None;
         }
 
-        return null === $this->themePlain($stylesheet, $repo) ? SecretSource::Undecryptable : SecretSource::Database;
+        return null === $this->themePlain($key, $repo) ? SecretSource::Undecryptable : SecretSource::Database;
     }
 
     /** Whether a secret can be stored encrypted here (strong salts). */
@@ -149,7 +150,7 @@ final class Secrets
             return false;
         }
         foreach ($themes as $stylesheet => $repo) {
-            if (SecretSource::None === $this->themeSecretState((string) $stylesheet, $repo)) {
+            if (SecretSource::None === $this->itemSecretState((string) $stylesheet, $repo)) {
                 return true;
             }
         }
@@ -164,7 +165,7 @@ final class Secrets
             return null !== $this->constantValue(SecretKind::WebhookSecret);
         }
 
-        return null !== $this->plain(SecretKind::WebhookSecret) || [] !== $this->themeCiphers();
+        return null !== $this->plain(SecretKind::WebhookSecret) || [] !== $this->themeCiphers() || [] !== $this->pluginCiphers();
     }
 
     /**
@@ -173,34 +174,44 @@ final class Secrets
      *
      * @throws ValidationError secret_in_constant, weak_salts
      */
-    public function generateThemeSecret(string $stylesheet, string $repo): string
+    public function generateItemSecret(string $key, string $repo): string
     {
         if ($this->constantDefined(SecretKind::WebhookSecret)) {
             throw new ValidationError('secret_in_constant');
         }
         $secret = bin2hex(random_bytes(32));
-        $cipher = $this->vault->encrypt($secret, SecretKind::WebhookSecret, self::themeScope($stylesheet, $repo));
+        $cipher = $this->vault->encrypt($secret, SecretKind::WebhookSecret, self::itemScope($key, $repo));
         if (null === $cipher) {
             throw new ValidationError('weak_salts');
+        }
+        if (PackageType::Plugin === PackageType::ofKey($key)) {
+            $this->storage->putEntry(Keys::PLUGIN_SECRETS, $key, $cipher);
+
+            return $secret;
         }
         // Read fresh: another request may have written another theme's secret meanwhile.
         $stored = $this->storage->freshArray(Keys::SECRETS);
         $themes = is_array($stored[self::THEMES] ?? null) ? $stored[self::THEMES] : [];
-        $themes[$stylesheet] = $cipher;
+        $themes[$key] = $cipher;
         $stored[self::THEMES] = $themes;
         $this->write($stored);
 
         return $secret;
     }
 
-    public function deleteThemeSecret(string $stylesheet): void
+    public function deleteItemSecret(string $key): void
     {
-        $stored = $this->storage->freshArray(Keys::SECRETS);
-        $themes = is_array($stored[self::THEMES] ?? null) ? $stored[self::THEMES] : [];
-        if (! array_key_exists($stylesheet, $themes)) {
+        if (PackageType::Plugin === PackageType::ofKey($key)) {
+            $this->storage->removeEntry(Keys::PLUGIN_SECRETS, $key);
+
             return;
         }
-        unset($themes[$stylesheet]);
+        $stored = $this->storage->freshArray(Keys::SECRETS);
+        $themes = is_array($stored[self::THEMES] ?? null) ? $stored[self::THEMES] : [];
+        if (! array_key_exists($key, $themes)) {
+            return;
+        }
+        unset($themes[$key]);
         if ([] === $themes) {
             unset($stored[self::THEMES]);
         } else {
@@ -246,9 +257,9 @@ final class Secrets
 
     private function themePlain(string $stylesheet, string $repo): ?string
     {
-        $stored = $this->themeCiphers()[$stylesheet] ?? null;
+        $stored = $this->itemCiphers($stylesheet)[$stylesheet] ?? null;
 
-        return is_string($stored) ? $this->vault->decrypt($stored, SecretKind::WebhookSecret, self::themeScope($stylesheet, $repo)) : null;
+        return is_string($stored) ? $this->vault->decrypt($stored, SecretKind::WebhookSecret, self::itemScope($stylesheet, $repo)) : null;
     }
 
     /** @return array<mixed> stylesheet => ciphertext */
@@ -259,21 +270,43 @@ final class Secrets
         return is_array($themes) ? $themes : [];
     }
 
-    /** Binds a ciphertext to one theme and its repository (owner/repo, case-insensitive like GitHub). */
-    private static function themeScope(string $stylesheet, string $repo): string
+    /** @return array<mixed> basename => ciphertext: the per-plugin webhook secrets, in their own option (plan R9). */
+    private function pluginCiphers(): array
     {
-        return 'theme' . "\0" . $stylesheet . "\0" . strtolower($repo);
+        return $this->storage->getArray(Keys::PLUGIN_SECRETS);
+    }
+
+    /**
+     * The cipher map that holds this item's secret: a plugin basename holds a "/", a stylesheet never does.
+     *
+     * @return array<mixed>
+     */
+    private function itemCiphers(string $key): array
+    {
+        return PackageType::Plugin === PackageType::ofKey($key) ? $this->pluginCiphers() : $this->themeCiphers();
+    }
+
+    /**
+     * Binds a ciphertext to one theme (or plugin) and its repository (owner/repo, case-insensitive like GitHub). A
+     * theme's scope is the 1.7.x one, unchanged (plan R9).
+     */
+    private static function itemScope(string $key, string $repo): string
+    {
+        return PackageType::ofKey($key)->value . "\0" . $key . "\0" . strtolower($repo);
     }
 
     private static function displayScope(int $user, string $stylesheet, string $repo): string
     {
-        return 'display' . "\0" . $user . "\0" . self::themeScope($stylesheet, $repo);
+        return 'display' . "\0" . $user . "\0" . self::itemScope($stylesheet, $repo);
     }
 
-    /** Drops every database-stored secret (constants are untouched). */
+    /** Drops every database-stored secret, the per-plugin webhook secrets and own tokens too (constants are untouched). */
     public function deleteStored(): void
     {
         $this->storage->delete(Keys::SECRETS);
+        $this->storage->delete(Keys::PLUGIN_SECRETS);
+        $this->storage->delete(Keys::ITEM_TOKENS);
+        $this->storage->delete(Keys::TOKEN_STATE);
     }
 
     /** A defined constant is authoritative: when it is invalid nothing works (no fallback to the database). */

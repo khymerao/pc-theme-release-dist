@@ -192,11 +192,11 @@ final class Module
         }
         $offered = self::offered();
         if (null === $offered || $this->lookup->source()->packageUrl($offered['version']) !== $offered['package']) {
-            return self::refuse(__('This ProCoders Theme Release update is not the one offered from its distribution repository. Nothing was replaced. Check for updates again.', 'pc-theme-release'));
+            return self::refuse(__('This ProCoders Release update is not the one offered from its distribution repository. Nothing was replaced. Check for updates again.', 'pc-theme-release'));
         }
         $dir = rtrim($source, '/');
         $root = rtrim($remoteSource, '/');
-        $noMain = __('The ProCoders Theme Release package has no pc-theme-release.php in its top-level folder. Nothing was replaced.', 'pc-theme-release');
+        $noMain = __('The ProCoders Release package has no pc-theme-release.php in its top-level folder. Nothing was replaced.', 'pc-theme-release');
         if (dirname($dir) !== $root) {
             return self::refuse($noMain);
         }
@@ -209,19 +209,19 @@ final class Module
         // The folder is there (the filesystem sees it) but PHP cannot read it: say so, not "no pc-theme-release.php".
         $seen = is_dir($local) || (! is_link($local) && null !== $filesystem && $filesystem->is_dir($dir));
         if ($seen && ! is_readable($local)) {
-            return self::refuse(__('The ProCoders Theme Release package folder could not be read. Nothing was replaced.', 'pc-theme-release'));
+            return self::refuse(__('The ProCoders Release package folder could not be read. Nothing was replaced.', 'pc-theme-release'));
         }
         // A symlinked folder or main file could point outside the package: never followed.
         if (is_link($local) || is_link($main) || ! is_dir($local) || ! is_file($main)) {
             return self::refuse($noMain);
         }
         if (! is_readable($main)) {
-            return self::refuse(__('The ProCoders Theme Release package folder could not be read. Nothing was replaced.', 'pc-theme-release'));
+            return self::refuse(__('The ProCoders Release package folder could not be read. Nothing was replaced.', 'pc-theme-release'));
         }
         $headers = get_file_data($main, ['version' => 'Version', 'requires_php' => 'Requires PHP', 'requires' => 'Requires at least']);
         if (($headers['version'] ?? '') !== $offered['version']) {
             /* translators: %s: offered version. */
-            return self::refuse(sprintf(__('The ProCoders Theme Release package is not version %s. Nothing was replaced.', 'pc-theme-release'), $offered['version']));
+            return self::refuse(sprintf(__('The ProCoders Release package is not version %s. Nothing was replaced.', 'pc-theme-release'), $offered['version']));
         }
         // Core's single-plugin upgrader checks no requirement (only the bulk one does): an update this site cannot run
         // is refused here, before the working copy is deleted.
@@ -229,22 +229,22 @@ final class Module
         $wp = (string) ($headers['requires'] ?? '');
         if (! is_php_version_compatible($php)) {
             /* translators: 1: version, 2: required PHP version. */
-            return self::refuse(sprintf(__('ProCoders Theme Release %1$s needs PHP %2$s or newer. Nothing was replaced.', 'pc-theme-release'), $offered['version'], $php));
+            return self::refuse(sprintf(__('ProCoders Release %1$s needs PHP %2$s or newer. Nothing was replaced.', 'pc-theme-release'), $offered['version'], $php));
         }
         if (! is_wp_version_compatible($wp)) {
             /* translators: 1: version, 2: required WordPress version. */
-            return self::refuse(sprintf(__('ProCoders Theme Release %1$s needs WordPress %2$s or newer. Nothing was replaced.', 'pc-theme-release'), $offered['version'], $wp));
+            return self::refuse(sprintf(__('ProCoders Release %1$s needs WordPress %2$s or newer. Nothing was replaced.', 'pc-theme-release'), $offered['version'], $wp));
         }
         $folder = dirname(self::basename());
         $target = $root . '/' . $folder;
         if ('.' === $folder || '' === $folder) {
-            return self::refuse(__('The installed ProCoders Theme Release folder is unknown. Nothing was replaced.', 'pc-theme-release'));
+            return self::refuse(__('The installed ProCoders Release folder is unknown. Nothing was replaced.', 'pc-theme-release'));
         }
         if ($dir === $target) {
             return $target . '/';
         }
         if (null === $filesystem || ! $filesystem->move($dir, $target, true)) {
-            return self::refuse(__('The ProCoders Theme Release package folder could not be renamed. Nothing was replaced.', 'pc-theme-release'));
+            return self::refuse(__('The ProCoders Release package folder could not be renamed. Nothing was replaced.', 'pc-theme-release'));
         }
 
         return $target . '/';

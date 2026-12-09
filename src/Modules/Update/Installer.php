@@ -12,14 +12,19 @@ use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\GitHub\Zipball;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
+use ProCoders\ThemeRelease\Domain\Package\Plugins;
 use ProCoders\ThemeRelease\Domain\Release\Checker;
+use ProCoders\ThemeRelease\Domain\Release\SemVer;
 use ProCoders\ThemeRelease\Domain\Release\StatusLog;
 use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
 use ProCoders\ThemeRelease\Domain\Status\Offers;
-use ProCoders\ThemeRelease\Domain\Status\ThemeStatus;
-use ProCoders\ThemeRelease\Domain\Theme\InstallRecord;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
-use ProCoders\ThemeRelease\Domain\Theme\Themes;
+use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
+use ProCoders\ThemeRelease\Domain\Package\InstallRecord;
+use ProCoders\ThemeRelease\Domain\Package\Mapping;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\Themes;
+use ProCoders\ThemeRelease\Domain\Package\VersionRefusal;
 
 /**
  * The plugin's part of core's upgrader run, one package at a time (keyed by stylesheet because core's
@@ -28,15 +33,27 @@ use ProCoders\ThemeRelease\Domain\Theme\Themes;
  * - `upgrader_pre_download` supplies the zip for packages the plugin itself offered, so the token never
  *   reaches core's generic downloader. A package of the plugin's own form that is not offered now is
  *   refused (never downloaded by core either); any other package passes through untouched.
- * - `upgrader_source_selection` checks the unpacked package (spec call 3) and renames GitHub's
- *   "owner-repo-sha" folder to the theme's stylesheet.
+ * - `upgrader_source_selection` checks the unpacked package (spec call 3), refuses an update or switch whose
+ *   style.css Version differs from its tag while the strict version check is on (before core's temp backup and
+ *   before the installed theme is cleared), and renames GitHub's "owner-repo-sha" folder to the theme's stylesheet.
  * - `upgrader_post_install` (fires per theme, and only after the files were installed) writes the
  *   install record. A failed install never reaches it.
  *
- * @phpstan-type Run array{stylesheet: string, repo: RepoName, tag: string, sha: string, mode: InstallMode, packageVersion: string}
+ * A run's packageVersion is the unpacked style.css (theme) or main-file (plugin) Version, null until source selection
+ * has read it. Runs are keyed by item key: the stylesheet of a theme, the basename "folder/file.php" of a plugin, and
+ * FRESH for the fresh install of a plugin not installed yet (core's install passes no plugin in hook_extra). A run
+ * carries its item's type, taken from the mapping, never re-derived from the key.
+ *
+ * @phpstan-type Run array{key: string, type: PackageType, repo: RepoName, tag: string, sha: string, mode: InstallMode, packageVersion: ?string}
  */
 final class Installer
 {
+    /**
+     * The run key of a plugin installed from its repository now: core's install names no item in hook_extra, and no
+     * stylesheet or basename is empty, so it never collides with an item's key.
+     */
+    public const string FRESH = '';
+
     /** @var \Closure(): string */
     private \Closure $tempFile;
 
@@ -49,6 +66,12 @@ final class Installer
     /** @var array<string, array{sha: string, mode: InstallMode, tag: string}> stylesheet → what InstallFlow installs itself */
     private array $expected = [];
 
+    /** The plugin InstallFlow installs from its repository now (provisional mapping keyed "folder/"), if any. */
+    private ?Mapping $fresh = null;
+
+    /** @var array{basename: string, version: string}|null What the fresh install unpacked (set by source selection). */
+    private ?array $freshResult = null;
+
     /** @param (callable(): string)|null $tempFile */
     public function __construct(
         private readonly SiteContext $site,
@@ -60,6 +83,8 @@ final class Installer
         private readonly StatusLog $log,
         private readonly Environment $env,
         private readonly Checker $checker,
+        private readonly Plugins $plugins,
+        private readonly Verifier $verifier,
         ?callable $tempFile = null,
     ) {
         $this->tempFile = null === $tempFile
@@ -82,6 +107,90 @@ final class Installer
     }
 
     /**
+     * InstallFlow is about to install this plugin from its repository (spec D6): $mapping is provisional (key
+     * "folder/", not stored), the package is the channel tag's commit. Cleared by clearFresh().
+     */
+    public function expectFresh(Mapping $mapping, string $sha, string $tag): void
+    {
+        $this->fresh = $mapping;
+        $this->freshResult = null;
+        $this->expected[self::FRESH] = ['sha' => $sha, 'mode' => InstallMode::Install, 'tag' => $tag];
+    }
+
+    /** @return array{basename: string, version: string}|null The installed main file, once the fresh install unpacked it. */
+    public function freshResult(): ?array
+    {
+        return $this->freshResult;
+    }
+
+    /** "Check again" (R11): 'pass', 'fatal' or 'unknown'. */
+    public function checkAgain(string $key): string
+    {
+        return $this->verifier->checkAgain($key);
+    }
+
+    /**
+     * `upgrader_pre_install` (before core changes the files): hands this request's run of the item to the verifier.
+     *
+     * @param array<string, mixed> $hookExtra
+     */
+    public function beforeInstall(array $hookExtra): void
+    {
+        $key = self::itemKey($hookExtra);
+        $run = null === $key ? null : ($this->runs[$key] ?? null);
+        if (null !== $key && null !== $run) {
+            $this->verifier->before($key, $run);
+        }
+    }
+
+    /**
+     * `upgrader_post_install`, after the record was written: the verifier probes and decides.
+     *
+     * @param array<string, mixed> $hookExtra
+     */
+    public function verifyInstall(mixed $response, array $hookExtra): void
+    {
+        $key = self::itemKey($hookExtra);
+        if (null === $key || is_wp_error($response) || false === $response) {
+            return;
+        }
+        $this->verifier->after($key);
+    }
+
+    public function now(): int
+    {
+        return $this->env->now();
+    }
+
+    public function clearFresh(): void
+    {
+        $this->fresh = null;
+        $this->freshResult = null;
+        unset($this->expected[self::FRESH], $this->runs[self::FRESH]);
+    }
+
+    /**
+     * The item a core upgrader run is about: a theme's stylesheet or a plugin's basename; null for anything else
+     * (a fresh install passes neither).
+     *
+     * @param array<string, mixed> $hookExtra
+     */
+    private static function itemKey(array $hookExtra): ?string
+    {
+        if (is_string($hookExtra['theme'] ?? null)) {
+            return $hookExtra['theme'];
+        }
+
+        return is_string($hookExtra['plugin'] ?? null) ? $hookExtra['plugin'] : null;
+    }
+
+    /** The mapping a run installs: the stored one, or the provisional one of a fresh install. */
+    private function mappingFor(string $key): ?Mapping
+    {
+        return self::FRESH === $key ? $this->fresh : $this->mappings->get($key);
+    }
+
+    /**
      * Filter `upgrader_pre_download`.
      *
      * @param array<string, mixed> $hookExtra
@@ -91,9 +200,13 @@ final class Installer
         if (false !== $reply || ! is_string($package)) {
             return $reply;
         }
-        $run = $this->match($package, $hookExtra);
+        $run = $this->matchItemRun($package, $hookExtra);
         if (null === $run) {
             return $this->refuseForeign($hookExtra) ?? $reply;
+        }
+        // After an automatic rollback in this request, the rest of a bulk run is not installed (spec C28).
+        if ($this->verifier->rolledBack()) {
+            return new \WP_Error('pc_theme_release_stopped', __('Not updated: an earlier update in this run was rolled back automatically. Check the site, then update again.', 'pc-theme-release'));
         }
         if ($run instanceof \WP_Error) {
             return $run;
@@ -119,19 +232,26 @@ final class Installer
         $file = ($this->tempFile)();
         // Owner-only from the start: the theme package never sits world-readable in the temp dir (audit N10).
         if ('' === $file || ! is_file($file) || ! chmod($file, 0600)) {
-            return new \WP_Error('pc_theme_release_download', __('The theme package could not be downloaded from GitHub. See Appearance → Theme Release.', 'pc-theme-release'));
+            return self::downloadFailed($run['type']);
         }
         try {
-            $this->github->downloadZip($run['repo'], $run['sha'], $file, $names);
+            $mapping = $this->mappingFor($run['key']);
+            $client = null === $mapping ? $this->github : $this->checker->clientFor($mapping);
+            $client->downloadZip($run['repo'], $run['sha'], $file, $names);
         } catch (GitHubError $error) {
             wp_delete_file($file);
             $this->log->add('download_failed', $run['repo']->full(), $run['tag'], $error->httpStatus);
             if (GitHubErrorKind::TooLarge === $error->kind) {
-                /* translators: %d: size limit in megabytes. */
-                return new \WP_Error('pc_theme_release_too_large', sprintf(__('The theme package is larger than %d MB, so it was not installed.', 'pc-theme-release'), intdiv(GitHubClient::MAX_ZIP_BYTES, 1024 * 1024)));
+                $megabytes = intdiv(GitHubClient::MAX_ZIP_BYTES, 1024 * 1024);
+
+                return new \WP_Error('pc_theme_release_too_large', PackageType::Plugin === $run['type']
+                    /* translators: %d: size limit in megabytes. */
+                    ? sprintf(__('The plugin package is larger than %d MB, so it was not installed.', 'pc-theme-release'), $megabytes)
+                    /* translators: %d: size limit in megabytes. */
+                    : sprintf(__('The theme package is larger than %d MB, so it was not installed.', 'pc-theme-release'), $megabytes));
             }
 
-            return new \WP_Error('pc_theme_release_download', __('The theme package could not be downloaded from GitHub. See Appearance → Theme Release.', 'pc-theme-release'));
+            return self::downloadFailed($run['type']);
         }
         // The zip must be GitHub's archive of exactly this commit: its comment is the SHA (audit N7).
         if (! Zipball::matches($file, $run['sha'])) {
@@ -140,7 +260,7 @@ final class Installer
 
             return self::refusePackage(__('The downloaded package is not the GitHub archive of the expected commit, so it was not installed.', 'pc-theme-release'));
         }
-        $this->runs[$run['stylesheet']] = $run;
+        $this->runs[$run['key']] = $run;
 
         return $file;
     }
@@ -155,9 +275,9 @@ final class Installer
      */
     private function confirmBeforeDownload(array $run): array|\WP_Error
     {
-        $mapping = $this->mappings->get($run['stylesheet']);
+        $mapping = $this->mappingFor($run['key']);
         if (null === $mapping) {
-            return self::notOurs();
+            return self::notOurs($run['type']);
         }
         try {
             $confirmed = $this->checker->confirmForInstall($mapping, $run['sha']);
@@ -166,10 +286,12 @@ final class Installer
             if (GitHubErrorKind::RateLimited === $error->kind) {
                 $until = $this->offers->evaluate($mapping)->rateLimitedUntil;
 
-                return new \WP_Error('pc_theme_release_rate_limited', ThemeStatus::errorText($error->kind->value, '', $mapping->repo->full(), $until) . ' ' . __('Nothing was installed.', 'pc-theme-release'));
+                return new \WP_Error('pc_theme_release_rate_limited', ItemStatus::errorText($error->kind->value, '', $mapping->repo->full(), $until) . ' ' . __('Nothing was installed.', 'pc-theme-release'));
             }
 
-            return new \WP_Error('pc_theme_release_unconfirmed', __('GitHub could not confirm the theme version right before the download, so nothing was installed. Try again in a minute.', 'pc-theme-release'));
+            return new \WP_Error('pc_theme_release_unconfirmed', PackageType::Plugin === $run['type']
+                ? __('GitHub could not confirm the plugin version right before the download, so nothing was installed. Try again in a minute.', 'pc-theme-release')
+                : __('GitHub could not confirm the theme version right before the download, so nothing was installed. Try again in a minute.', 'pc-theme-release'));
         }
         $refusal = $confirmed['refusal'];
         if (null === $refusal) {
@@ -178,11 +300,16 @@ final class Installer
         $this->log->add('download_refused', $run['repo']->full(), $run['tag']);
         $branch = $this->offers->evaluate($mapping)->branch;
         if ('not_in_branch' === $refusal) {
-            /* translators: %s: branch name. */
-            return new \WP_Error('pc_theme_release_not_in_branch', sprintf(__('This theme version is no longer in the %s branch on GitHub, so nothing was installed. Reload the updates screen.', 'pc-theme-release'), $branch));
+            $text = PackageType::Plugin === $run['type']
+                /* translators: %s: branch name. */
+                ? __('This plugin version is no longer in the %s branch on GitHub, so nothing was installed. Reload the updates screen.', 'pc-theme-release')
+                /* translators: %s: branch name. */
+                : __('This theme version is no longer in the %s branch on GitHub, so nothing was installed. Reload the updates screen.', 'pc-theme-release');
+
+            return new \WP_Error('pc_theme_release_not_in_branch', sprintf($text, $branch));
         }
 
-        return new \WP_Error('pc_theme_release_repository', ThemeStatus::errorText($refusal, $branch, $mapping->repo->full()) . ' ' . __('Nothing was installed.', 'pc-theme-release'));
+        return new \WP_Error('pc_theme_release_repository', ItemStatus::errorText($refusal, $branch, $mapping->repo->full()) . ' ' . __('Nothing was installed.', 'pc-theme-release'));
     }
 
     /**
@@ -193,12 +320,24 @@ final class Installer
      */
     private function refuseForeign(array $hookExtra): ?\WP_Error
     {
-        $theme = is_string($hookExtra['theme'] ?? null) ? $hookExtra['theme'] : null;
-        if (null === $theme || null === $this->mappings->get($theme) || $this->themes->managedByGitUpdater($theme)) {
+        $key = self::itemKey($hookExtra);
+        $mapping = null === $key ? null : $this->mappings->get($key);
+        if (null === $key || null === $mapping) {
+            return null;
+        }
+        if (PackageType::Plugin === $mapping->type) {
+            // A plugin another updater manages now (Git Updater header, foreign Update URI) is left to it (spec R7).
+            if (null !== $this->plugins->otherUpdater($key, $mapping->repo->full())) {
+                return null;
+            }
+
+            return new \WP_Error('pc_theme_release_foreign_package', __('This plugin is managed by ProCoders Release: a package from another source was refused. Nothing was installed.', 'pc-theme-release'));
+        }
+        if ($this->themes->managedByGitUpdater($key)) {
             return null;
         }
 
-        return new \WP_Error('pc_theme_release_foreign_package', __('This theme is managed by ProCoders Theme Release: a package from another source was refused. Nothing was installed.', 'pc-theme-release'));
+        return new \WP_Error('pc_theme_release_foreign_package', __('This theme is managed by ProCoders Release: a package from another source was refused. Nothing was installed.', 'pc-theme-release'));
     }
 
     /**
@@ -221,10 +360,37 @@ final class Installer
      */
     public function select(mixed $source, mixed $remoteSource, mixed $upgrader = null, array $hookExtra = []): mixed
     {
-        $stylesheet = is_string($hookExtra['theme'] ?? null) ? $hookExtra['theme'] : '';
-        if (! isset($this->runs[$stylesheet]) || ! is_string($source) || ! is_string($remoteSource)) {
+        $key = self::itemKey($hookExtra) ?? self::FRESH;
+        $run = $this->runs[$key] ?? null;
+        // Not a package this request supplied: $source passes untouched.
+        if (null === $run || ! is_string($source) || ! is_string($remoteSource)) {
             return $source;
         }
+        $plugin = PackageType::Plugin === $run['type'];
+        $result = $plugin ? $this->inspectPlugin($source, $remoteSource, $run) : $this->inspect($source, $remoteSource, $run);
+        if (! $result instanceof \WP_Error) {
+            return $result;
+        }
+        // A refusal of the plugin's own: core would leave the active theme's maintenance mode on until it expires.
+        if (! $plugin) {
+            $this->core->endMaintenance($upgrader, $key);
+        }
+        // Core returns before it lifts its working directory, and the pre-install backup is never used: both go now,
+        // with the pending entry, so the refusal leaves no files and no later "not verified" (e2e fixes #8).
+        $this->core->deleteWorkingDir($remoteSource);
+        $this->verifier->abandon($key);
+
+        return $result;
+    }
+
+    /**
+     * The checks of select() for a theme package: the renamed folder, or a refusal.
+     *
+     * @param Run $run
+     */
+    private function inspect(string $source, string $remoteSource, array $run): string|\WP_Error
+    {
+        $stylesheet = $run['key'];
         $root = rtrim($remoteSource, '/');
         $entries = $this->core->children($root);
         if (1 !== count($entries) || ! $this->core->isDir($root . '/' . $entries[0])) {
@@ -238,7 +404,14 @@ final class Installer
         if (! $this->identifies($headers, $stylesheet)) {
             return self::refusePackage(__('The package is not the mapped theme (Theme Name and Text Domain do not match).', 'pc-theme-release'));
         }
-        $this->runs[$stylesheet]['packageVersion'] = $headers['version'];
+        $run['packageVersion'] = $headers['version'];
+        $this->runs[$stylesheet] = $run;
+        // Strict version check (spec C4): an update or switch is refused here; a rollback never is (C6).
+        if (InstallMode::Rollback !== $run['mode'] && $this->site->settings()->strictVersion && ! SemVer::matchesTag($run['tag'], $headers['version'])) {
+            unset($this->runs[$stylesheet]);
+
+            return $this->refuseVersion($run, $headers['version']);
+        }
 
         $target = $root . '/' . $stylesheet;
         if ($folder !== $target && ! $this->core->move($folder, $target)) {
@@ -248,34 +421,123 @@ final class Installer
         return $target . '/';
     }
 
+    /**
+     * The checks of select() for a plugin package (spec C8): exactly one top-level folder holding the recorded main
+     * file with a Plugin Name header (a fresh install: the root PHP file with one, the repository-named file first),
+     * the strict version check against the main file's Version, then GitHub's "owner-repo-sha" folder is renamed to
+     * the installed plugin's folder. Every refusal comes before core touches the installed plugin.
+     *
+     * @param Run $run
+     */
+    private function inspectPlugin(string $source, string $remoteSource, array $run): string|\WP_Error
+    {
+        $basename = $run['key'];
+        $root = rtrim($remoteSource, '/');
+        $entries = $this->core->children($root);
+        if (1 !== count($entries) || ! $this->core->isDir($root . '/' . $entries[0]) || rtrim($source, '/') !== $root . '/' . $entries[0]) {
+            unset($this->runs[$basename]);
+
+            return self::refusePackage(__('The package must contain exactly one top-level folder.', 'pc-theme-release'));
+        }
+        $folder = $root . '/' . $entries[0];
+        $fresh = self::FRESH === $basename;
+        $file = $fresh ? $this->freshMainFile($folder) : basename($basename);
+        $headers = '' === $file || ! $this->core->isFile($folder . '/' . $file) ? null : $this->core->pluginHeaders($folder . '/' . $file);
+        if (null === $headers || '' === trim($headers['name'])) {
+            unset($this->runs[$basename]);
+
+            return self::refusePackage(__('The package has no plugin main file with a Plugin Name header where the installed plugin has it, so nothing was replaced.', 'pc-theme-release'));
+        }
+        $run['packageVersion'] = $headers['version'];
+        $this->runs[$basename] = $run;
+        if (InstallMode::Rollback !== $run['mode'] && $this->site->settings()->strictVersion && ! SemVer::matchesTag($run['tag'], $headers['version'])) {
+            unset($this->runs[$basename]);
+
+            return $this->refuseVersion($run, $headers['version']);
+        }
+        $folderName = $fresh ? (string) $this->fresh?->key : dirname($basename);
+        $folderName = rtrim($folderName, '/');
+        if ($fresh) {
+            $this->freshResult = ['basename' => $folderName . '/' . $file, 'version' => $headers['version']];
+        }
+        $target = $root . '/' . $folderName;
+        if ($folder !== $target && ! $this->core->move($folder, $target)) {
+            return self::refusePackage(__('The package folder could not be renamed.', 'pc-theme-release'));
+        }
+
+        return $target . '/';
+    }
+
+    /** The main file of a plugin installed from its repository: the "<repository>.php" file with a Plugin Name, else the first such root file. */
+    private function freshMainFile(string $folder): string
+    {
+        $candidates = [];
+        foreach ($this->core->children($folder) as $entry) {
+            if (str_ends_with($entry, '.php') && $this->core->isFile($folder . '/' . $entry) && '' !== trim($this->core->pluginHeaders($folder . '/' . $entry)['name'])) {
+                $candidates[] = $entry;
+            }
+        }
+        sort($candidates);
+        $preferred = strtolower((string) $this->fresh?->repo->name) . '.php';
+
+        return in_array($preferred, $candidates, true) ? $preferred : ($candidates[0] ?? '');
+    }
+
     /** Filter `upgrader_post_install`: records what was installed (a rollback also freezes). */
     public function afterInstall(mixed $response, mixed $hookExtra = [], mixed $result = null): mixed
     {
-        $stylesheet = is_array($hookExtra) && is_string($hookExtra['theme'] ?? null) ? $hookExtra['theme'] : '';
-        $run = $this->runs[$stylesheet] ?? null;
-        unset($this->runs[$stylesheet]);
+        $key = is_array($hookExtra) ? self::itemKey($hookExtra) ?? self::FRESH : self::FRESH;
+        $run = $this->runs[$key] ?? null;
+        unset($this->runs[$key]);
         if (null === $run) {
             return $response;
         }
         if (is_wp_error($response) || false === $response) {
-            $this->log->add('install_failed', $run['repo']->full(), $run['tag']);
+            $this->log->add('install_failed', $run['repo']->full(), $run['tag'], 0, self::typeDetail($run));
             return $response;
         }
-        $mismatch = '' !== $run['packageVersion'] && ltrim($run['tag'], 'vV') !== $run['packageVersion'];
+        if (InstallMode::Install === $run['mode']) {
+            // A fresh plugin install: InstallFlow maps and records it once core's run succeeded (spec D6).
+            return $response;
+        }
+        $version = $run['packageVersion'];
+        $mismatch = null !== $version && ! SemVer::matchesTag($run['tag'], $version);
         $this->mappings->recordInstall(
-            $run['stylesheet'],
+            $run['key'],
             new InstallRecord($run['tag'], $run['sha'], $this->env->now(), $mismatch),
             InstallMode::Rollback === $run['mode'],
         );
-        $this->clearExpected($run['stylesheet']);
+        $this->clearExpected($run['key']);
         $event = match ($run['mode']) {
             InstallMode::Rollback => 'rolled_back',
             InstallMode::Switch => 'switched',
             default => 'updated',
         };
-        $this->log->add($event, $run['repo']->full(), $run['tag']);
+        $this->log->add($event, $run['repo']->full(), $run['tag'], 0, self::typeDetail($run));
+        // Every installed mismatch is logged (spec C3, C6), after the install event so it is the newest line.
+        if ($mismatch) {
+            $this->log->add('version_mismatch', $run['repo']->full(), $run['tag'], 0, VersionRefusal::detail($run['type'], (string) $version));
+        }
 
         return $response;
+    }
+
+    /**
+     * The strict version check's refusal: remembered on the mapping so the tag is not offered (or downloaded) again
+     * while it names this commit, logged once per tag and commit, and the update notices rebuilt now (spec C5).
+     *
+     * @param Run $run
+     */
+    private function refuseVersion(array $run, string $version): \WP_Error
+    {
+        $fresh = self::FRESH === $run['key'];
+        $remembered = ! $fresh && $this->mappings->recordRefusal($run['key'], new VersionRefusal($run['tag'], $run['sha'], VersionRefusal::cleanVersion($version)));
+        if ($remembered || $fresh) {
+            $this->log->add('version_mismatch_refused', $run['repo']->full(), $run['tag'], 0, VersionRefusal::detail($run['type'], $version));
+        }
+        UpdateTransient::refresh();
+
+        return new \WP_Error('pc_theme_release_version_mismatch', VersionRefusal::message($run['type'], $version, $run['tag']));
     }
 
     /**
@@ -286,40 +548,44 @@ final class Installer
      * @param array<string, mixed> $hookExtra
      * @return Run|\WP_Error|null
      */
-    private function match(string $package, array $hookExtra): array|\WP_Error|null
+    private function matchItemRun(string $package, array $hookExtra): array|\WP_Error|null
     {
         if (1 !== preg_match(GitHubClient::PACKAGE_PATTERN, $package, $m)) {
             return null;
         }
-        $theme = is_string($hookExtra['theme'] ?? null) ? $hookExtra['theme'] : null;
-        // The plugin offers themes only: another updater's plugin zipball is not ours (plan O3).
-        if (null === $theme && isset($hookExtra['plugin'])) {
-            return null;
-        }
+        $key = self::itemKey($hookExtra);
         try {
             $repo = RepoName::fromString(rawurldecode($m[1]) . '/' . rawurldecode($m[2]));
         } catch (ValidationError) {
             $repo = null;
         }
+        // A plugin installed from its repository now: core's install passes no item, so the package URL decides.
+        $fresh = $this->freshRun($key, $repo, $m[3]);
+        if (null !== $fresh) {
+            return $fresh;
+        }
         $mapping = null === $repo ? null : $this->mappings->findByRepo($repo);
-        // Ours: a repository mapped here, a theme managed here, or an update entry this plugin wrote.
-        // Another updater's GitHub zipball for a theme this plugin does not manage passes through (S5).
-        $ours = null !== $mapping || (null !== $theme && (null !== $this->mappings->get($theme) || self::offeredByUs($theme)));
+        // Ours: a repository mapped here, an item managed here, or an update entry this plugin wrote. Another
+        // updater's GitHub zipball for an item this plugin does not manage passes through (S5, plan O3).
+        $ours = null !== $mapping || (null !== $key && (null !== $this->mappings->get($key) || self::offeredByUs($key)));
         if (! $ours) {
             return null;
         }
+        // The item's type: the key's (its mapping's, else its form's, MappingRepository::typeOf); with no mapping for the
+        // key but one for the repository, that mapping's.
+        $type = null === $this->mappings->get((string) $key) && null !== $mapping ? $mapping->type : $this->mappings->typeOf((string) $key);
         if (null === $this->site->channel() || null === $repo) {
-            return self::notOurs();
+            return self::notOurs($type);
         }
-        // Core's bulk upgrader (Dashboard → Updates, Themes AJAX) passes only 'theme' (class-theme-upgrader.php:452).
-        if (null === $mapping || null === $theme || $theme !== $mapping->stylesheet) {
-            return self::notOurs();
+        // Core's bulk upgraders (Dashboard → Updates, Themes and Plugins AJAX) pass only 'theme' or 'plugin'.
+        if (null === $mapping || null === $key || $key !== $mapping->key) {
+            return self::notOurs($type);
         }
         $release = $this->offers->currentState($mapping)->releaseBySha($m[3]);
         if (null === $release) {
-            return self::notOurs();
+            return self::notOurs($type);
         }
-        $expected = $this->expected[$theme] ?? null;
+        $expected = $this->expected[$key] ?? null;
         if (null !== $expected && $expected['sha'] === $release->sha) {
             // The tag the admin chose, when it names this commit (two tags on one commit, audit N4).
             $chosen = $this->offers->currentState($mapping)->release($expected['tag']);
@@ -329,20 +595,38 @@ final class Installer
             // A core update installs only what is offered now: never a frozen theme, never an older tag.
             $offer = $this->offers->evaluate($mapping)->offer;
             if ($offer?->sha !== $release->sha) {
-                return new \WP_Error('pc_theme_release_not_offered', __('This theme version is not offered any more. Reload the updates screen. Nothing was installed.', 'pc-theme-release'));
+                return new \WP_Error('pc_theme_release_not_offered', PackageType::Plugin === $mapping->type
+                    ? __('This plugin version is not offered any more. Reload the updates screen. Nothing was installed.', 'pc-theme-release')
+                    : __('This theme version is not offered any more. Reload the updates screen. Nothing was installed.', 'pc-theme-release'));
             }
             $tag = $offer->tag;
             $mode = InstallMode::Update;
         }
 
-        return ['stylesheet' => $mapping->stylesheet, 'repo' => $repo, 'tag' => $tag, 'sha' => $release->sha, 'mode' => $mode, 'packageVersion' => ''];
+        return ['key' => $mapping->key, 'type' => $mapping->type, 'repo' => $repo, 'tag' => $tag, 'sha' => $release->sha, 'mode' => $mode, 'packageVersion' => null];
     }
 
-    /** Whether core's current update entry for the theme was written by this plugin (marked). */
-    private static function offeredByUs(string $theme): bool
+    /**
+     * The run of the fresh install InstallFlow started, when this package is its commit of its repository.
+     *
+     * @return Run|null
+     */
+    private function freshRun(?string $key, ?RepoName $repo, string $sha): ?array
     {
-        $transient = get_site_transient('update_themes');
-        $entry = is_object($transient) && isset($transient->response) && is_array($transient->response) ? ($transient->response[$theme] ?? null) : null;
+        $expected = $this->expected[self::FRESH] ?? null;
+        if (null !== $key || null === $this->fresh || null === $repo || null === $expected || ! $repo->equals($this->fresh->repo) || $expected['sha'] !== $sha) {
+            return null;
+        }
+
+        return ['key' => self::FRESH, 'type' => PackageType::Plugin, 'repo' => $repo, 'tag' => $expected['tag'], 'sha' => $sha, 'mode' => InstallMode::Install, 'packageVersion' => null];
+    }
+
+    /** Whether core's current update entry for the item was written by this plugin (marked). */
+    private static function offeredByUs(string $key): bool
+    {
+        // No mapping holds this key: the key alone says which transient could carry the entry.
+        $transient = get_site_transient(PackageType::ofKey($key)->transient());
+        $entry = is_object($transient) && isset($transient->response) && is_array($transient->response) ? ($transient->response[$key] ?? null) : null;
 
         return UpdateTransient::isOwnEntry($entry);
     }
@@ -357,9 +641,28 @@ final class Installer
             || ('' !== $name && $headers['name'] === $name);
     }
 
-    private static function notOurs(): \WP_Error
+    /**
+     * The log detail of a run: "plugin" for a plugin (themes keep 1.7.1's rows: no detail).
+     *
+     * @param Run $run
+     */
+    private static function typeDetail(array $run): string
     {
-        return new \WP_Error('pc_theme_release_unknown_package', __('This theme package is not offered on this site now. Reload the updates screen. Nothing was installed.', 'pc-theme-release'));
+        return PackageType::Plugin === $run['type'] ? PackageType::Plugin->value : '';
+    }
+
+    private static function notOurs(PackageType $type): \WP_Error
+    {
+        return new \WP_Error('pc_theme_release_unknown_package', PackageType::Plugin === $type
+            ? __('This plugin package is not offered on this site now. Reload the updates screen. Nothing was installed.', 'pc-theme-release')
+            : __('This theme package is not offered on this site now. Reload the updates screen. Nothing was installed.', 'pc-theme-release'));
+    }
+
+    private static function downloadFailed(PackageType $type): \WP_Error
+    {
+        return new \WP_Error('pc_theme_release_download', PackageType::Plugin === $type
+            ? __('The plugin package could not be downloaded from GitHub. See ProCoders Release in the admin menu.', 'pc-theme-release')
+            : __('The theme package could not be downloaded from GitHub. See ProCoders Release in the admin menu.', 'pc-theme-release'));
     }
 
     private static function refusePackage(string $message): \WP_Error

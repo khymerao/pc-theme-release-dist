@@ -11,7 +11,7 @@ use ProCoders\ThemeRelease\Core\Config\Channel;
  */
 final readonly class RepoState
 {
-    /** Warning codes (stored with the state, shown by Status\ThemeStatus). */
+    /** Warning codes (stored with the state, shown by Status\ItemStatus). */
     public const string TAGS_TRUNCATED = 'tags_truncated';
     public const string CONTAINMENT_UNKNOWN = 'containment_unknown';
     public const string OLDER_UNCONFIRMED = 'older_unconfirmed';

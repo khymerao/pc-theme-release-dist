@@ -8,17 +8,23 @@ use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\Keys;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
+use ProCoders\ThemeRelease\Core\Support\ValidationError;
+use ProCoders\ThemeRelease\Domain\Package\ItemStore;
+use ProCoders\ThemeRelease\Domain\Package\PendingStore;
+use ProCoders\ThemeRelease\Domain\Package\Plugins;
 use ProCoders\ThemeRelease\Domain\Release\Checker;
+use ProCoders\ThemeRelease\Domain\Release\Tokens;
 use ProCoders\ThemeRelease\Domain\Release\StateStore;
 use ProCoders\ThemeRelease\Domain\Release\StatusLog;
 use ProCoders\ThemeRelease\Domain\Status\Health;
 use ProCoders\ThemeRelease\Domain\Status\Offers;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
-use ProCoders\ThemeRelease\Domain\Theme\Themes;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\Themes;
 use ProCoders\ThemeRelease\Modules\Update\InstallFlow;
 
 /**
- * The plugin screen (Appearance → Theme Release), its admin-post actions and the site-wide notices.
+ * The plugin screen (top-level ProCoders Release menu), its admin-post actions and the site-wide notices.
  * One capability rule and one request guard for all of them.
  */
 final class Module
@@ -39,6 +45,10 @@ final class Module
 
     private readonly Screen $screen;
     private readonly Actions $actions;
+    private readonly MappingRepository $mappings;
+
+    /** Whether ProCoders Release is network-activated (plugin management on multisite needs it, spec D17). */
+    private static bool $networkActive = false;
 
     public function __construct(
         SiteContext $site,
@@ -52,9 +62,16 @@ final class Module
         StateStore $state,
         Checker $checker,
         Environment $env,
+        Tokens $tokens,
+        PendingStore $pending,
+        Plugins $plugins,
+        ItemStore $items,
     ) {
-        $this->screen = new Screen($site, $secrets, $offers, $health, $log, new ThemesTab($site, $offers, $themes, $installs, $state, $secrets));
-        $this->actions = new Actions($site, $secrets, $mappings, $state, $offers, $checker, $log, $env);
+        $this->mappings = $mappings;
+        $webhooks = new WebhookSetup($secrets, $state, $health);
+        $this->screen = new Screen($site, $secrets, $offers, $health, $log, $mappings, new ThemesTab($offers, $themes, $webhooks, $tokens, $site), new PluginsTab($offers, $plugins, $mappings, $tokens, $webhooks, $site), new ConfirmationView($site, $offers, $themes, $plugins, $installs, $mappings), $themes, $plugins, $webhooks);
+        $this->actions = new Actions($site, $secrets, $mappings, $state, $offers, $checker, $log, $env, $themes, $installs, $tokens, $pending, $plugins, $items);
+        self::$networkActive = $plugins->selfNetworkActive();
     }
 
     /**
@@ -66,8 +83,17 @@ final class Module
     {
         self::$factory = $factory;
         self::$instance = null;
-        add_action('admin_menu', [self::class, 'onMenu']);
+        // The whole menu lives in Network Admin on a network (spec D3), as a top-level menu elsewhere (D2).
+        add_action(is_multisite() ? 'network_admin_menu' : 'admin_menu', [self::class, 'onMenu']);
+        add_filter('submenu_file', [self::class, 'currentSubmenu'], 10, 2);
+        add_filter('admin_title', [self::class, 'adminTitle'], 10, 2);
+        // Old Appearance → Theme Release bookmarks (themes.php?page=pc-theme-release&…) land on the new page.
+        add_action('admin_menu', [self::class, 'redirectLegacyUrl'], 1);
         add_action('admin_notices', [self::class, 'onNotices']);
+        if (is_multisite()) {
+            add_action('network_admin_notices', [self::class, 'onNotices']);
+        }
+        add_action('deleted_plugin', [self::class, 'onDeletedPlugin'], 10, 2);
         foreach (Action::adminPost() as $action) {
             add_action('admin_post_' . $action->value, [self::class, 'onAdminPost']);
         }
@@ -95,9 +121,83 @@ final class Module
         self::instance()->addMenu();
     }
 
+    /**
+     * `admin_menu` @1: a GET of the old screen URL under Appearance is redirected, query and all, to the same tab
+     * of the new page (Network Admin on a network). A POST there is left to core (no page: not allowed).
+     */
+    public static function redirectLegacyUrl(): void
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a redirect of a GET; nothing is changed.
+        $query = map_deep(wp_unslash($_GET), 'sanitize_text_field');
+        $url = self::legacyTarget((string) ($GLOBALS['pagenow'] ?? ''), $query, Input::fromGlobals()->method);
+        if (null === $url) {
+            return;
+        }
+        wp_safe_redirect($url, 301);
+        exit;
+    }
+
+    /**
+     * The new URL for a request to the old screen URL, or null for any other request.
+     *
+     * @param array<array-key, mixed> $query The request's `$_GET`, unslashed and sanitized.
+     */
+    public static function legacyTarget(string $pagenow, array $query, string $method): ?string
+    {
+        if ('themes.php' !== $pagenow || 'GET' !== strtoupper($method) || Keys::PAGE_SLUG !== ($query['page'] ?? null)) {
+            return null;
+        }
+        $args = [];
+        foreach ($query as $key => $value) {
+            if ('page' !== $key && is_string($value)) {
+                $args[(string) $key] = $value;
+            }
+        }
+
+        return Tab::page($args);
+    }
+
+    /**
+     * `submenu_file`: the sub-item of the open tab is the current one (core compares the page slug only, so it
+     * would always mark Themes).
+     */
+    public static function currentSubmenu(mixed $submenuFile = null, mixed $parentFile = null): mixed
+    {
+        if (Keys::PAGE_SLUG !== $parentFile || Keys::PAGE_SLUG !== Screen::query('page')) {
+            return $submenuFile;
+        }
+        return Tab::current()->menuSlug();
+    }
+
+    /**
+     * `admin_title`: the browser title names the open tab (e2e fixes #6). Core builds it from the page's menu title,
+     * which is Themes on every tab (they share one page); the tab's label replaces it. Core escapes the result.
+     */
+    public static function adminTitle(mixed $adminTitle = '', mixed $title = ''): mixed
+    {
+        if (! is_string($adminTitle) || ! is_string($title) || '' === $title || Keys::PAGE_SLUG !== Screen::query('page')) {
+            return $adminTitle;
+        }
+        $position = strpos($adminTitle, $title);
+        if (false === $position) {
+            return $adminTitle;
+        }
+
+        return substr_replace($adminTitle, Tab::current()->screen()->label(), $position, strlen($title));
+    }
+
     public static function onNotices(): void
     {
         self::instance()->renderNotices();
+    }
+
+    /** `deleted_plugin`: WordPress deleted a plugin's files; a mapped one is unmapped the same way as Remove (A13). */
+    public static function onDeletedPlugin(mixed $file = '', mixed $deleted = false): void
+    {
+        if (true !== $deleted || ! is_string($file) || PackageType::Plugin !== PackageType::ofKey($file)) {
+            return;
+        }
+        self::instance()->actions->pluginDeleted($file);
     }
 
     /** `admin_post_{action}`. */
@@ -114,6 +214,10 @@ final class Module
      */
     public static function canManage(): bool
     {
+        if (is_multisite() && ! is_super_admin()) {
+            return false;
+        }
+
         return current_user_can('manage_options')
             && (current_user_can('update_themes') || ! wp_is_file_mod_allowed('pc_theme_release_install'));
     }
@@ -124,16 +228,58 @@ final class Module
         if (! self::canManage()) {
             return;
         }
-        $hook = add_theme_page(
-            __('Theme Release', 'pc-theme-release'),
-            __('Theme Release', 'pc-theme-release'),
+        $hook = add_menu_page(
+            __('ProCoders Release', 'pc-theme-release'),
+            __('ProCoders Release', 'pc-theme-release'),
             'manage_options',
             Keys::PAGE_SLUG,
-            [$this->screen, 'render']
+            [$this->screen, 'render'],
+            'dashicons-update',
+            61
         );
-        if (is_string($hook)) {
-            add_action('load-' . $hook, [$this, 'authorize']);
+        if ('' === $hook) {
+            return;
         }
+        add_action('load-' . $hook, [$this, 'authorize']);
+        // One sub-item per tab (three since the dashboard redesign; old `tab=` bookmarks resolve through the page slug).
+        // Themes & Plugins reuses the page's own slug (core then names it, not the menu title, first);
+        // the others are "pc-theme-release&tab=x", which core links as admin.php?page=pc-theme-release&tab=x only
+        // when the item has a callback (their own hooks never fire: the request's page is pc-theme-release).
+        foreach (Tab::SCREENS as $tab) {
+            add_submenu_page(Keys::PAGE_SLUG, $tab->label(), $tab->label(), 'manage_options', $tab->menuSlug(), [$this->screen, 'render']);
+        }
+    }
+
+    /** The handle of the plugin's one stylesheet, assets/summary.css (DESIGN.md style rule). */
+    public const string STYLE = 'pctr-summary';
+
+    /**
+     * `admin_enqueue_scripts`, registered by authorize() (this screen only), on the list view that shows the summary:
+     * - core's `dashboard` handle first, because the block is core's `.welcome-panel`;
+     * - then the one plugin stylesheet, scoped to `.pctr-summary` and versioned with the plugin.
+     * No script, ever.
+     */
+    public static function enqueueStyles(): void
+    {
+        if (! Screen::showsSummary()) {
+            return;
+        }
+        wp_enqueue_style('dashboard');
+        wp_enqueue_style(self::STYLE, self::assetUrl('summary.css'), ['dashboard'], self::pluginVersion());
+    }
+
+    /** The URL of a file under assets/, from this plugin's own folder (also under Network Admin). */
+    public static function assetUrl(string $file): string
+    {
+        return plugins_url('assets/' . $file, dirname(__DIR__, 3) . '/pc-theme-release.php');
+    }
+
+    /** The plugin header's Version, so a release busts the browser cache of the stylesheet. */
+    private static function pluginVersion(): string
+    {
+        $headers = get_file_data(dirname(__DIR__, 3) . '/pc-theme-release.php', ['version' => 'Version']);
+
+        return (string) ($headers['version'] ?? '');
     }
 
     /**
@@ -147,7 +293,9 @@ final class Module
         if (! self::canManage()) {
             self::deny(403);
         }
-        self::guardScreenPost(Input::fromGlobals());
+        self::guardScreenPost(Input::fromGlobals(), $this->mappings);
+        // This screen only, after its own checks: the summary's stylesheet (DESIGN.md style rule).
+        add_action('admin_enqueue_scripts', [self::class, 'enqueueStyles']);
     }
 
     /**
@@ -155,7 +303,7 @@ final class Module
      * `update_themes` for installs); null for any other request. Run by the load- hook and again by the
      * page itself, so the page never acts on a request the hook did not see.
      */
-    public static function guardScreenPost(Input $input): ?Action
+    public static function guardScreenPost(Input $input, MappingRepository $mappings): ?Action
     {
         $action = Action::tryFrom($input->text('action'));
         if ('POST' !== $input->method || null === $action || ! $action->postsToScreen()) {
@@ -164,6 +312,15 @@ final class Module
         self::guard($action, $input);
         if ($action->installs() && ! current_user_can('update_themes')) {
             self::deny(403);
+        }
+        // A rollback or switch of a plugin row is plugin management (A62, review F1): the plugin capabilities, and on a
+        // network the network activation. The type is the mapping's; a key no mapping holds is judged by its form
+        // (MappingRepository::typeOf), so a plugin key never passes on theme rights.
+        if ($action->installs() && PackageType::Plugin === $mappings->typeOf($input->item())) {
+            self::requirePluginCaps(false);
+            if (is_multisite() && ! self::$networkActive) {
+                self::deny(403);
+            }
         }
 
         return $action;
@@ -180,6 +337,43 @@ final class Module
         }
         if (false === wp_verify_nonce($input->nonce(), $action->value)) {
             self::deny(403);
+        }
+        if ($action->forPlugins()) {
+            self::requirePluginCaps(Action::InstallPlugin === $action);
+        }
+    }
+
+    /**
+     * Plugin management (spec C13): `update_plugins` (an install also `install_plugins`) on a single site, a super
+     * admin on a network. With file modifications disallowed core grants them to nobody, so the configuration stays
+     * usable and every install is refused by the install flow itself (file_mods_disallowed).
+     */
+    public static function requirePluginCaps(bool $install): void
+    {
+        if (is_multisite()) {
+            if (! is_super_admin()) {
+                self::deny(403);
+            }
+            return;
+        }
+        $fileMods = wp_is_file_mod_allowed('pc_theme_release_install');
+        if (! current_user_can('update_plugins') && $fileMods) {
+            self::deny(403);
+        }
+        if ($install && ! current_user_can('install_plugins') && $fileMods) {
+            self::deny(403);
+        }
+    }
+
+    /**
+     * On a network, plugins are managed only while ProCoders Release is network-activated (spec D17).
+     *
+     * @throws ValidationError
+     */
+    public static function requireNetworkActivation(): void
+    {
+        if (is_multisite() && ! self::$networkActive) {
+            throw new ValidationError('network_activation_required');
         }
     }
 
@@ -225,7 +419,7 @@ final class Module
             return;
         }
         $screen = function_exists('get_current_screen') ? get_current_screen() : null;
-        if (null !== $screen && str_ends_with((string) $screen->id, Keys::PAGE_SLUG)) {
+        if (null !== $screen && str_contains((string) $screen->id, Keys::PAGE_SLUG)) {
             return;
         }
         foreach ($this->health->config() as $item) {
@@ -236,9 +430,9 @@ final class Module
             printf(
                 '<div class="notice notice-%1$s"><p><strong>%2$s</strong> %3$s <a href="%4$s">%5$s</a></p></div>',
                 esc_attr($item->noticeLevel()),
-                esc_html__('Theme Release:', 'pc-theme-release'),
+                esc_html__('ProCoders Release:', 'pc-theme-release'),
                 esc_html($item->label),
-                esc_url($tab->url()),
+                esc_url($tab->anchored()),
                 esc_html__('Open settings', 'pc-theme-release')
             );
         }

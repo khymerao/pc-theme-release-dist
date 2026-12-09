@@ -35,6 +35,33 @@ final readonly class SemVer
         return new self(array_map(intval(...), explode('.', $m[1])), $pre);
     }
 
+    /**
+     * Whether a package's style.css Version is the version its tag names (strict version check spec C2): equal by
+     * SemVer precedence (build metadata ignored, leading "v" accepted), or the numeric core of a pre-release tag
+     * (`v1.6.0-rc.3` with `1.6.0`, one commit tagged for both channels). A Version that does not parse is compared
+     * as a string with the tag without its "v". An empty Version never matches.
+     */
+    public static function matchesTag(string $tag, string $version): bool
+    {
+        if ('' === $version) {
+            return false;
+        }
+        $tagVersion = self::parse($tag);
+        $styleVersion = self::parse($version);
+        if (null === $tagVersion || null === $styleVersion) {
+            $bare = 1 === preg_match('/^[vV]/', $tag) ? substr($tag, 1) : $tag;
+
+            return $bare === $version;
+        }
+        if (0 === $tagVersion->compare($styleVersion)) {
+            return true;
+        }
+
+        return $tagVersion->isPrerelease()
+            && ! $styleVersion->isPrerelease()
+            && 0 === (new self($tagVersion->numbers, []))->compare($styleVersion);
+    }
+
     public function isPrerelease(): bool
     {
         return [] !== $this->prerelease;

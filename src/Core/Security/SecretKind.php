@@ -42,10 +42,6 @@ enum SecretKind: string
     }
 
     /**
-     * One rule for both sources (wp-config constant and stored value): token 20–255 of [A-Za-z0-9_];
-     * webhook secret 16–255 without control characters and not a documented placeholder.
-     */
-    /**
      * The rule for a value saved now: isValid(), and a token must be fine-grained (audit N8). A stored or
      * wp-config token of another format keeps working through isValid() (Health warns about it).
      */
@@ -54,6 +50,10 @@ enum SecretKind: string
         return $this->isValid($value) && (self::Token !== $this || str_starts_with($value, self::FINE_GRAINED_PREFIX));
     }
 
+    /**
+     * One rule for both sources (wp-config constant and stored value): token 20–255 of [A-Za-z0-9_];
+     * webhook secret 16–255 without control characters and not a documented placeholder.
+     */
     public function isValid(string $value): bool
     {
         $length = strlen($value);

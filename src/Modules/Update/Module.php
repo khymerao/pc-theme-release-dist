@@ -7,13 +7,16 @@ namespace ProCoders\ThemeRelease\Modules\Update;
 use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
+use ProCoders\ThemeRelease\Domain\Package\Plugins;
+use ProCoders\ThemeRelease\Domain\Release\ChannelRelease;
 use ProCoders\ThemeRelease\Domain\Release\Checker;
 use ProCoders\ThemeRelease\Domain\Release\StatusLog;
 use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
 use ProCoders\ThemeRelease\Domain\Status\Offers;
-use ProCoders\ThemeRelease\Domain\Status\ThemeStatus;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
-use ProCoders\ThemeRelease\Domain\Theme\Themes;
+use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\Themes;
 
 /**
  * Feeds managed themes into WordPress core's own theme-update flow, keeps wordpress.org and automatic
@@ -22,14 +25,13 @@ use ProCoders\ThemeRelease\Domain\Theme\Themes;
  */
 final class Module
 {
-    private const string WPORG_CHECK = 'api.wordpress.org/themes/update-check/';
-
     /** @var (\Closure(): self)|null Builds this module (and the services it needs) on first use. */
     private static ?\Closure $factory = null;
     private static ?self $instance = null;
 
     private readonly Installer $installer;
     private readonly InstallFlow $installs;
+    private readonly CoreUpgrader $core;
 
     public function __construct(
         private readonly SiteContext $site,
@@ -37,14 +39,17 @@ final class Module
         private readonly Offers $offers,
         GitHubClient $github,
         Themes $themes,
-        StatusLog $log,
+        private readonly StatusLog $log,
         Environment $env,
         Checker $checker,
-        CoreUpgrader $core = new WpCoreUpgrader(),
+        CoreUpgrader $core,
+        private readonly Plugins $plugins,
+        private readonly Verifier $verifier,
         ?callable $tempFile = null,
     ) {
-        $this->installer = new Installer($site, $mappings, $offers, $github, $core, $themes, $log, $env, $checker, $tempFile);
-        $this->installs = new InstallFlow($mappings, $offers, $this->installer, $core);
+        $this->installer = new Installer($site, $mappings, $offers, $github, $core, $themes, $log, $env, $checker, $plugins, $verifier, $tempFile);
+        $this->installs = new InstallFlow($mappings, $offers, $this->installer, $core, $checker, $log, $plugins);
+        $this->core = $core;
     }
 
     /**
@@ -63,9 +68,30 @@ final class Module
         add_filter('auto_update_theme', [self::class, 'onAutoUpdate'], 20, 2);
         add_filter('theme_auto_update_setting_html', [self::class, 'onAutoUpdateHtml'], 20, 2);
         add_filter('theme_auto_update_setting_template', [self::class, 'onAutoUpdateTemplate'], 20);
+        add_filter('pre_set_site_transient_update_plugins', [self::class, 'onPluginTransient'], 20);
+        add_filter('auto_update_plugin', [self::class, 'onAutoUpdatePlugin'], 20, 2);
+        if (self::updatesCanRun()) {
+            // Admin screens, cron and WP-CLI (where updates run): late, after other updaters' read filters, their
+            // entries for a mapped plugin are dropped (spec R5b), and View details of a mapped plugin comes from its
+            // repository. A frontend request reads no option for them (footprint 1).
+            add_filter('site_transient_update_plugins', [self::class, 'onPluginTransientRead'], PHP_INT_MAX - 10);
+            add_filter('plugin_auto_update_setting_html', [self::class, 'onPluginAutoUpdateHtml'], 20, 2);
+            add_filter('plugins_api', [self::class, 'onPluginsApi'], 19, 3);
+        }
+        if (is_admin()) {
+            add_action('after_plugin_row', [self::class, 'onAfterPluginRow'], 20, 3);
+        }
         add_filter('upgrader_pre_download', [self::class, 'onPreDownload'], 10, 4);
         add_filter('upgrader_source_selection', [self::class, 'onSourceSelection'], 10, 4);
         add_filter('upgrader_post_install', [self::class, 'onPostInstall'], 20, 3);
+        // Before core's own pre-install steps (it deactivates a plugin at 10): backup, baseline, pending (spec R2, R3).
+        add_filter('upgrader_pre_install', [self::class, 'onPreInstall'], 5, 2);
+        add_filter('upgrader_post_install', [self::class, 'onPostInstallVerify'], 30, 3);
+        if (is_admin()) {
+            add_action('admin_init', [self::class, 'onAdminInitVerify'], 20, 0);
+        }
+        // From cron too, so a dead check is resolved without anyone opening the admin (review F2).
+        add_action(\ProCoders\ThemeRelease\Core\Support\Keys::CRON_HOOK, [self::class, 'onCronVerify'], 20, 0);
         // A core update holds the upgrader lock from the download until the whole run ends (audit S6).
         add_action('upgrader_process_complete', [self::class, 'onProcessComplete'], 10, 0);
     }
@@ -92,14 +118,88 @@ final class Module
         return self::instance()->filterTransient($transient);
     }
 
-    /** Looks at the URL first: any request but wordpress.org's theme update check builds nothing. */
+    /** Looks at the URL first: any request but wordpress.org's theme or plugin update check builds nothing. */
     public static function onHttpRequestArgs(mixed $args, mixed $url = ''): mixed
     {
-        if (! is_array($args) || ! self::isWpOrgThemeCheck($url)) {
+        if (! is_array($args)) {
             return $args;
         }
+        if (self::isWpOrgThemeCheck($url)) {
+            return self::instance()->stripWpOrgRequest($args, (string) $url);
+        }
+        if (UpdateTransient::isWpOrgCheck($url, UpdateTransient::WPORG_PLUGIN_CHECK) && is_array($args['body'] ?? null) && is_string($args['body']['plugins'] ?? null)) {
+            return UpdateTransient::stripPluginCheck($args, array_map('strval', array_keys(self::instance()->mappings->ofType(PackageType::Plugin))));
+        }
 
-        return self::instance()->stripWpOrgRequest($args, $url);
+        return $args;
+    }
+
+    /** Whether this request can install or update: an admin screen, cron or WP-CLI, never a frontend page. */
+    public static function updatesCanRun(): bool
+    {
+        if (is_admin() || wp_doing_cron()) {
+            return true;
+        }
+        return defined('WP_CLI') && true === constant('WP_CLI');
+    }
+
+    public static function onPluginTransient(mixed $transient): mixed
+    {
+        return self::instance()->filterPluginTransient($transient);
+    }
+
+    /** Nothing is built while no plugin is mapped and the value holds no entry of the plugin. */
+    public static function onPluginTransientRead(mixed $transient): mixed
+    {
+        if (! $transient instanceof \stdClass) {
+            return $transient;
+        }
+
+        return self::instance()->dropForeignPluginEntries($transient);
+    }
+
+    public static function onAutoUpdatePlugin(mixed $update, mixed $item = null): mixed
+    {
+        $basename = is_object($item) && isset($item->plugin) && is_string($item->plugin) ? $item->plugin : '';
+
+        return '' !== $basename && null !== self::instance()->mappings->get($basename) ? false : $update;
+    }
+
+    public static function onPluginAutoUpdateHtml(mixed $html, mixed $basename = ''): mixed
+    {
+        return is_string($basename) && null !== self::instance()->mappings->get($basename) ? esc_html(self::pluginManagedText()) : $html;
+    }
+
+    /** Action `after_plugin_row` (Plugins screen): a mapped plugin's warning or error under its row (spec D8, R7). */
+    public static function onAfterPluginRow(mixed $file = '', mixed $data = [], mixed $status = ''): void
+    {
+        if (! is_string($file) || PackageType::Plugin !== PackageType::ofKey($file)) {
+            return;
+        }
+        echo self::instance()->pluginRow($file); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in pluginRow().
+    }
+
+    /** The extra row under a mapped plugin on the Plugins screen; '' when there is nothing to say. */
+    public function pluginRow(string $basename): string
+    {
+        $status = $this->offers->ofType(PackageType::Plugin)[$basename] ?? null;
+        $notice = $status?->pluginRowNotice();
+        if (null === $notice) {
+            return '';
+        }
+        $active = $this->plugins->isActive($basename) ? ' active' : '';
+
+        return '<tr class="plugin-update-tr' . esc_attr($active) . '"><td colspan="4" class="plugin-update colspanchange">'
+            . '<div class="notice inline notice-' . esc_attr($notice[0]) . ' notice-alt"><p>' . esc_html($notice[1]) . '</p></div></td></tr>';
+    }
+
+    public static function onPluginsApi(mixed $result, mixed $action = '', mixed $args = null): mixed
+    {
+        if ('plugin_information' !== $action || ! is_object($args) || ! isset($args->slug) || ! is_string($args->slug) || false !== $result) {
+            return $result;
+        }
+
+        return self::instance()->pluginInformation($args->slug) ?? $result;
     }
 
     public static function onAutoUpdate(mixed $update, mixed $item = null): mixed
@@ -137,6 +237,78 @@ final class Module
         return null === self::$instance ? $response : self::$instance->installer->afterInstall($response, $hookExtra, $result);
     }
 
+    /** Only a run this request's installer supplied is looked at; nothing is built for others. */
+    public static function onPreInstall(mixed $return, mixed $hookExtra = []): mixed
+    {
+        if (null !== self::$instance && is_array($hookExtra)) {
+            self::$instance->installer->beforeInstall($hookExtra);
+        }
+
+        return $return;
+    }
+
+    public static function onPostInstallVerify(mixed $response, mixed $hookExtra = [], mixed $result = null): mixed
+    {
+        if (null !== self::$instance && is_array($hookExtra)) {
+            self::$instance->installer->verifyInstall($response, $hookExtra);
+        }
+
+        return $response;
+    }
+
+    /**
+     * `admin_init`: a check left pending by a request that died is resolved now (R3), only for a user who may update
+     * themes or plugins (never an anonymous admin-ajax / admin-post request, review F2). Builds nothing without one.
+     */
+    public static function onAdminInitVerify(): void
+    {
+        if (! self::pendingExists() || ! self::mayResolve()) {
+            return;
+        }
+        self::instance()->resolveDead();
+    }
+
+    /** The scheduled check (cron): the same, without a user. */
+    public static function onCronVerify(): void
+    {
+        if (self::pendingExists()) {
+            self::instance()->resolveDead();
+        }
+    }
+
+    /**
+     * Resolves dead checks under the install lock, so two requests never probe and restore the same entry twice, and
+     * never while an update or rollback runs (that request decides its own entry). Locked: the next request tries.
+     */
+    public function resolveDead(): void
+    {
+        if (! $this->core->acquireLock()) {
+            return;
+        }
+        try {
+            $this->verifier->resolveDead();
+        } finally {
+            $this->core->releaseLock();
+        }
+    }
+
+    private static function pendingExists(): bool
+    {
+        $pending = get_option(\ProCoders\ThemeRelease\Core\Support\Keys::PENDING, []);
+
+        return is_array($pending) && [] !== $pending;
+    }
+
+    /** The plugin's capability rule for updates: a super admin on a network; update_themes or update_plugins. */
+    private static function mayResolve(): bool
+    {
+        if (is_multisite() && ! is_super_admin()) {
+            return false;
+        }
+
+        return current_user_can('update_themes') || current_user_can('update_plugins');
+    }
+
     /** Releases the lock a core update of this request took; nothing to do when nothing was built. */
     public static function onProcessComplete(): void
     {
@@ -164,24 +336,38 @@ final class Module
         }
         $response = isset($transient->response) && is_array($transient->response) ? $transient->response : [];
         $noUpdate = isset($transient->no_update) && is_array($transient->no_update) ? $transient->no_update : [];
-        $operational = null !== $this->site->channel();
-        $statuses = $this->offers->all();
-        $repos = array_values(array_map(static fn (ThemeStatus $status): string => $status->mapping->repo->full(), $statuses));
+        $statuses = $this->offers->ofType(PackageType::Theme);
+        $repos = array_values(array_map(static fn (ItemStatus $status): string => $status->mapping->repo->full(), $statuses));
 
         // An entry this plugin wrote for a theme it no longer manages is withdrawn; other updaters' are kept.
         $keep = static fn (mixed $entry, mixed $stylesheet): bool => isset($statuses[$stylesheet]) || ! UpdateTransient::isOwnEntry($entry, $repos);
         $response = array_filter($response, $keep, ARRAY_FILTER_USE_BOTH);
         $noUpdate = array_filter($noUpdate, $keep, ARRAY_FILTER_USE_BOTH);
 
-        foreach ($statuses as $stylesheet => $status) {
-            unset($response[$stylesheet], $noUpdate[$stylesheet]);
+        return $this->writeOwnEntries($transient, PackageType::Theme, $statuses, $response, $noUpdate);
+    }
+
+    /**
+     * The one body both transient filters end in: every managed item gets the plugin's own entry, its offer (when a
+     * channel is in force and one is offered) or its "no update" entry, in place of any other entry under its key.
+     *
+     * @param array<array-key, ItemStatus> $statuses
+     * @param array<array-key, mixed> $response
+     * @param array<array-key, mixed> $noUpdate
+     */
+    private function writeOwnEntries(\stdClass $transient, PackageType $type, array $statuses, array $response, array $noUpdate): \stdClass
+    {
+        $operational = null !== $this->site->channel();
+        foreach ($statuses as $key => $status) {
+            $key = (string) $key;
+            unset($response[$key], $noUpdate[$key]);
             $url = 'https://github.com/' . $status->mapping->repo->full();
             if ($operational && null !== $status->offer) {
                 $package = GitHubClient::packageUrl($status->mapping->repo, $status->offer->sha);
-                $response[$stylesheet] = UpdateTransient::entry($stylesheet, $status->offer->versionLabel(), $url, $package, true);
+                $response[$key] = UpdateTransient::entryFor($type, $key, $status->offer->versionLabel(), $url, $package);
                 continue;
             }
-            $noUpdate[$stylesheet] = UpdateTransient::entry($stylesheet, $status->installedLabel, $url, '', true);
+            $noUpdate[$key] = UpdateTransient::entryFor($type, $key, $status->installedLabel, $url, '');
         }
         $transient->response = $response;
         $transient->no_update = $noUpdate;
@@ -204,7 +390,7 @@ final class Module
         if (! is_array($request)) {
             return $args;
         }
-        foreach (array_keys($this->mappings->all()) as $stylesheet) {
+        foreach (array_keys($this->mappings->ofType(PackageType::Theme)) as $stylesheet) {
             if (is_array($request['themes'] ?? null)) {
                 unset($request['themes'][$stylesheet]);
             }
@@ -223,18 +409,118 @@ final class Module
      */
     public static function isWpOrgThemeCheck(mixed $url): bool
     {
-        if (! is_string($url)) {
-            return false;
-        }
-        $parts = parse_url($url);
-        [$host, $path] = explode('/', self::WPORG_CHECK, 2);
+        return UpdateTransient::isWpOrgCheck($url, UpdateTransient::WPORG_THEME_CHECK);
+    }
 
-        return is_array($parts)
-            && in_array($parts['scheme'] ?? '', ['http', 'https'], true)
-            && $host === strtolower($parts['host'] ?? '')
-            && ! isset($parts['user'])
-            && ! isset($parts['port'])
-            && str_starts_with($parts['path'] ?? '', '/' . $path);
+    /**
+     * Filter `pre_set_site_transient_update_plugins` (spec R5a, R6): for every mapped plugin, every entry under its
+     * basename that is not the plugin's own (wordpress.org, another updater) is dropped and the plugin's own offer, or
+     * its "no update" entry, is written. An entry this plugin wrote for a plugin it no longer manages is withdrawn;
+     * other plugins' entries, this plugin's self-update included, are untouched.
+     */
+    public function filterPluginTransient(mixed $transient): mixed
+    {
+        if (! $transient instanceof \stdClass) {
+            return $transient;
+        }
+        $statuses = $this->offers->ofType(PackageType::Plugin);
+        $response = isset($transient->response) && is_array($transient->response) ? $transient->response : [];
+        $noUpdate = isset($transient->no_update) && is_array($transient->no_update) ? $transient->no_update : [];
+        $keep = static fn (mixed $entry, mixed $basename): bool => isset($statuses[$basename]) || ! UpdateTransient::isMarked($entry);
+        $response = array_filter($response, $keep, ARRAY_FILTER_USE_BOTH);
+        $noUpdate = array_filter($noUpdate, $keep, ARRAY_FILTER_USE_BOTH);
+        foreach ($statuses as $basename => $status) {
+            if ($status->otherUpdater) {
+                // Another updater manages it now (R7): its entries are left alone, nothing of ours is offered.
+                foreach ([&$response, &$noUpdate] as &$list) {
+                    if (isset($list[$basename]) && UpdateTransient::isMarked($list[$basename])) {
+                        unset($list[$basename]);
+                    }
+                }
+                unset($list);
+                unset($statuses[$basename]);
+                continue;
+            }
+            $foreign = (isset($response[$basename]) && ! UpdateTransient::isMarked($response[$basename])) || (isset($noUpdate[$basename]) && ! UpdateTransient::isMarked($noUpdate[$basename]));
+            if ($foreign) {
+                $this->log->add('offer_removed', $status->mapping->repo->full(), '', 0, PackageType::Plugin->value);
+            }
+        }
+
+        return $this->writeOwnEntries($transient, PackageType::Plugin, $statuses, $response, $noUpdate);
+    }
+
+    /**
+     * Filter `site_transient_update_plugins`, late (spec R5b): an entry another updater injects at read time for a
+     * mapped plugin is dropped. Only reads the mapping keys.
+     */
+    public function dropForeignPluginEntries(\stdClass $transient): \stdClass
+    {
+        $mapped = $this->managedPluginKeys();
+        if ([] === $mapped) {
+            return $transient;
+        }
+        foreach (['response', 'no_update'] as $list) {
+            if (! isset($transient->$list) || ! is_array($transient->$list)) {
+                continue;
+            }
+            foreach ($mapped as $basename) {
+                if (isset($transient->$list[$basename]) && ! UpdateTransient::isMarked($transient->$list[$basename])) {
+                    $entries = $transient->$list;
+                    unset($entries[$basename]);
+                    $transient->$list = $entries;
+                }
+            }
+        }
+
+        return $transient;
+    }
+
+    /** @return list<string> Basenames of mapped plugins that no other updater manages (R7 leaves those alone). */
+    private function managedPluginKeys(): array
+    {
+        $keys = [];
+        foreach ($this->mappings->ofType(PackageType::Plugin) as $basename => $mapping) {
+            if (null === $this->plugins->otherUpdater($basename, $mapping->repo->full())) {
+                $keys[] = (string) $basename;
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * Filter `plugins_api` (`plugin_information`) for a mapped plugin's slug: View details shows a sheet from the
+     * stored release data, never wordpress.org's page of a same-slug plugin. Null: not a mapped plugin.
+     */
+    public function pluginInformation(string $slug): ?\stdClass
+    {
+        foreach ($this->offers->ofType(PackageType::Plugin) as $basename => $status) {
+            if (dirname((string) $basename) !== $slug) {
+                continue;
+            }
+            $repo = $status->mapping->repo->full();
+            $version = null === $status->offer ? $status->installedLabel : $status->offer->versionLabel();
+            $info = new \stdClass();
+            $info->name = $this->plugins->name((string) $basename);
+            $info->slug = $slug;
+            $info->version = $version;
+            $info->homepage = 'https://github.com/' . $repo;
+            $info->author = '';
+            $info->sections = [
+                'description' => '<p>' . esc_html(sprintf(
+                    /* translators: %s: owner/repo */
+                    __('Managed by ProCoders Release from the private repository %s (manual updates only).', 'pc-theme-release'),
+                    $repo
+                )) . '</p>',
+                'changelog' => '<p>' . esc_html(implode(', ', array_map(static fn (ChannelRelease $release): string => $release->tag, $status->state->releases))) . '</p>',
+            ];
+            $info->external = true;
+
+            return $info;
+        }
+
+        return null;
     }
 
     /** Filter `auto_update_theme`: managed themes are updated manually only. */
@@ -255,7 +541,7 @@ final class Module
     public function autoUpdateTemplate(string $template): string
     {
         $managed = array_values(array_filter(
-            array_map('strval', array_keys($this->mappings->all())),
+            array_map('strval', array_keys($this->mappings->ofType(PackageType::Theme))),
             static fn (string $stylesheet): bool => 1 === preg_match('/^[A-Za-z0-9._-]+$/', $stylesheet),
         ));
         if ([] === $managed) {
@@ -267,8 +553,13 @@ final class Module
             . $template . '<# } #>';
     }
 
+    private static function pluginManagedText(): string
+    {
+        return __('Managed by ProCoders Release (manual updates only)', 'pc-theme-release');
+    }
+
     private static function managedText(): string
     {
-        return __('Managed by ProCoders Theme Release (manual updates only)', 'pc-theme-release');
+        return __('Managed by ProCoders Release (manual updates only)', 'pc-theme-release');
     }
 }

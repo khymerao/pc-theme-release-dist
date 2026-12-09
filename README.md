@@ -1,13 +1,13 @@
 # ProCoders Theme Release
 
-Themes from private GitHub repos as normal WordPress updates. WordPress 6.4+, PHP 8.3+.
+Themes and plugins from private GitHub repos as normal WordPress updates. WordPress 6.4+, PHP 8.3+.
 
 ## Setup
 
-*Appearance -> Theme Release*:
+*ProCoders Release* (top-level admin menu; in Network Admin on a multisite network, for super admins). The old *Appearance -> Theme Release* address redirects there:
 
-1. **Channel**: *Staging* or *Production*.
-2. **GitHub** -> token. GitHub: *Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens ->
+1. **Channel & GitHub** -> Channel: *Staging* or *Production*.
+2. **Channel & GitHub** -> GitHub token. GitHub: *Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens ->
    Generate new token*. Only fine-grained tokens (`github_pat_…`) are accepted. One token per site.
    - **Resource owner**: the organisation (or user) that owns the theme repositories. An organisation must allow
      fine-grained tokens; if it requires approval, an organisation owner approves the token (*Organisation settings ->
@@ -17,16 +17,18 @@ Themes from private GitHub repos as normal WordPress updates. WordPress 6.4+, PH
      delivery alerts (optional).
    - **Account permissions**: none.
    - The **token owner** must be an admin of the repository for **Webhooks: Read-only** to read its webhooks.
-3. **Themes** -> **Add theme** (`owner/repo` or the GitHub URL), then **Record installed tag**.
+3. **Themes & Plugins** -> **Add theme** (`owner/repo` or the GitHub URL), then **Record installed tag**.
    Public repositories are refused. Each theme gets its **own webhook secret**; the page after **Add theme** shows it
    once in the theme's **Webhook setup** panel.
-4. The webhook of each theme repository: **Webhook setup…** (link under the repository on **Themes**, shown while no
-   webhook of this site is known or the theme has no secret of its own). The panel lists:
-   - **Payload URL** and the **Secret** (shown once, right after it was generated), each with **Copy**;
-   - *Content type: application/json. Events: Branch or tag creation, Pushes.*;
-   - **Open GitHub: Add webhook** (the repository's *Settings -> Webhooks -> Add webhook* page, in a new tab; only a
-     repository owner or admin can add it). Paste the Payload URL and the Secret, choose **application/json**, *Let me
-     select individual events* -> **Branch or tag creation** and **Pushes**, keep **Active**, click **Add webhook**.
+4. The webhook of each theme repository: **Webhook setup…** (link under the repository on **Themes & Plugins**, shown while no
+   webhook of this site is known or the theme has no secret of its own). The panel is four numbered steps:
+   1. **Secret**: generate it here and copy it (**Copy**); it is shown only once.
+   2. **Open GitHub: Add webhook ↗** (a link to the repository's *Settings -> Webhooks -> Add webhook* page, in a new
+      tab; only a repository owner or admin can add it). Without a secret it waits for step 1.
+   3. On GitHub fill in **Payload URL** (**Copy**), *Content type* **application/json**, the **Secret** from step 1,
+      and *Let me select individual events* -> **Branch or tag creation** and **Pushes**.
+   4. Keep **Active**, click **Add webhook** on GitHub. GitHub sends a ping; **Health & log** shows whether deliveries
+      arrive. **Close** closes the panel.
 
    Secret lost before pasting it, or wanted new: **Webhook setup…** -> **Generate new secret…** -> confirm. Only this
    theme's secret changes; edit the webhook on GitHub and paste the new one (deliveries are refused until then). No
@@ -46,7 +48,7 @@ secrets and their buttons are not used then.
 **Sites set up with 1.5.x or earlier (one shared secret):** nothing breaks on update. A theme without its own secret is still
 verified with the shared secret (its panel says *Shared secret*). **Generate own secret…** gives it its own; edit the
 webhook on GitHub and paste it, after which the shared secret no longer works for that theme. The shared secret stays
-on the **GitHub** tab (replace or generate a new one) and can be deleted once no theme uses it.
+on the **Channel & GitHub** tab (replace or generate a new one) and can be deleted once no theme uses it.
 
 ## Tags
 
@@ -54,21 +56,99 @@ on the **GitHub** tab (replace or generate a new one) and can be deleted once no
 - Production: tag without a suffix (`v1.2.0`) on `main`.
 - Three or more numbers work: `v1.0.40.39`, `v1.0.40.39-rc.1`. `v1.0.40` < `v1.0.40.0` < `v1.0.40.1`.
 
+**Branches per theme and per plugin.** `develop` and `main` are the site's branches (**Channel & GitHub** tab). A theme or plugin
+that releases from other branches gets its own: **Staging branch** and **Production branch** on **Add theme** /
+**Add plugin**, or later **Branches…** on the branch line of its **Repository** cell. Both are optional; an empty field
+means the site's branch for that channel. The cell shows only the branch of this site's channel, marked *(override)* or
+*(site default)*. Saving checks the item again at once; an offer found
+on the old branch is withdrawn. Sites from 1.7.x or earlier: a theme's single *branch override* now fills both fields,
+nothing to do. The old setting is still written (with the production branch), so going back to an older version keeps
+working; that version uses the production branch for both channels.
+
 The zip is the tagged commit, so the repo root must be the theme; drop dev files with `export-ignore` in the theme's `.gitattributes`.
+
+`style.css` `Version` should be the tag's number (`v1.5.1` → `1.5.1`; a pre-release tag `v1.6.0-rc.1` may also say
+`1.6.0`). When it differs, Health & log gets a `version_mismatch` line ("style.css 1.5.6") and the theme's row on Themes & Plugins a note.
+With **GitHub → Strict version check** on, such an update (or channel switch) is refused instead, logged once as
+`version_mismatch_refused`, and the tag is not offered again until it points to another commit, a newer tag appears, or
+the check is turned off. Rollbacks are never refused. Themes that write the version at build time (a placeholder in the
+repository) can never update with the check on.
 
 ## Use
 
+- Rows of the **Themes** and **Plugins** tables: **Available** shows an update and where to install it; **Status** shows only what
+  needs attention. "No tag of the staging channel in the develop branch yet" means the check worked but the branch has
+  no tag of this site's channel (staging takes `v1.2.3-rc.1`, production `v1.2.3`), so there is nothing to install or
+  change to.
+
 - **Update**: the usual WordPress update notice.
-- **Rollback**: **Change version** -> tag -> **Rollback…**. The theme is frozen until **Unfreeze**.
+- **Change version** (theme or plugin row) -> tag -> **Review…** -> **Roll back and freeze** (an older tag) or
+  **Install and freeze** (a newer one). The item is frozen until **Unfreeze**.
 - Theme on a tag from the other channel: **Update all** installs this channel's newest tag, even a lower one;
   roll the theme back to freeze it instead.
+
+## Plugins
+
+Custom plugins from private GitHub repositories are managed the same way as themes, in the Plugins table of the **Themes & Plugins** tab.
+
+**Setup.** Add plugin → either pick an installed custom plugin (it must live in its own folder; single-file,
+must-use and drop-in plugins, and ProCoders Release itself, cannot be added) and enter its repository, or install
+one from its repository: the newest tag of this site's channel is installed into a folder named after the
+repository and left inactive. One repository maps to one theme or one plugin, never both. Adding or installing
+needs `update_plugins` (installing also `install_plugins`); on a network, a super admin in Network Admin, and
+ProCoders Release must be network-activated.
+
+**Tags.** The same rules as themes: `vX.Y.Z` tags, staging also takes pre-release tags, the staging and production branches per plugin and the
+strict version check work the same; the strict check compares the tag with the `Version` header of the plugin's
+main file.
+
+**Update URI.** Add `Update URI: https://github.com/owner/repo` to the plugin's header. Without it the row warns,
+and WordPress may ask wordpress.org about a plugin with the same slug. Mapped plugins are never sent to
+wordpress.org's update check, their updates from any other source are refused, and automatic updates are off
+("Managed by ProCoders Release (manual updates only)"). A plugin with a `GitHub Plugin URI` header (Git Updater)
+or an `Update URI` naming another host or repository is left to that updater.
+
+**Git Updater (changed in this release).** One rule for themes and plugins: an item with Git Updater's header
+(`GitHub Theme URI` / `GitHub Plugin URI`) is left to Git Updater while Git Updater is active, on this site or
+network-wide. New: on a network where Git Updater is network-activated, a theme with its header is now left to it too
+(before, only a site-active Git Updater counted). New: a plugin's Git Updater header is ignored while Git Updater is
+inactive, so ProCoders Release offers its updates. A foreign `Update URI` is always left to its updater.
+
+**Own token.** Each theme or plugin can have its own fine-grained token (`github_pat_…`): **Token…** in its row
+(the Repository cell, on Themes and on Plugins) opens a view with the field, **Save token**, **Remove
+token** and **Cancel**; the row itself shows only "Shared token" or "Own token ••••abcd". It is stored encrypted,
+bound to that item, its repository and this site address. Themes and plugins pick their token in the same order:
+
+1. the item's own token, when one is saved for it;
+2. otherwise the shared token: `PC_THEME_RELEASE_GITHUB_TOKEN` in `wp-config.php`, else the one saved on the Channel & GitHub tab.
+
+An item with its own token never falls back to the shared token: if the own token fails, or the site address
+changed, its row says so until the token is entered again. **Remove token** returns it to the shared token.
+
+**Webhook.** Each plugin gets its own webhook secret, as themes do; a delivery checks that plugin's repository only.
+The plugin's **Webhook setup…** link is under its repository in the **Plugins** table, as a theme's (shown while no webhook of this site is known or the plugin has no secret of its own), and opens the same panel as a theme's;
+**Delete secret** there returns the item to the shared secret. **Add theme**, **Add plugin** and **Check now** sit beside the page heading on **Themes & Plugins**. Above the two tables, the ProCoders Release summary shows four areas: the site channel, the GitHub token, Health and webhook delivery, each with its fix link. It is the only part of the screen with its own look: one small bundled stylesheet (`assets/summary.css`) and the ProCoders logo, loaded on that view only, with nothing fetched from outside the site.
+
+**Automatic rollback.** Before a mapped plugin (or the active theme) is updated, rolled back or switched,
+ProCoders Release copies the installed folder into `wp-content/upgrade/pc-release-backup-…` and loads the front
+page (and, in an admin request, wp-admin) through WordPress's own error check. If the new version causes a fatal
+error, the files are restored automatically, the previous activation, recorded tag and frozen flag stay, and the
+failed tag is not offered again until it moves or a newer tag appears ("Offer again" in the row, theme or plugin, clears this; "Check again" appears on a row whose post-update check did not pass). The
+rollback restores **files only**: database changes made by the new version remain. If the check cannot tell (no
+answer, a redirect, another host, more than 60 seconds), the new version stays and the row says "Not verified".
+With an FTP or SSH filesystem (WordPress asks for FTP/SSH credentials, or `FS_METHOD` is not `direct`) no backup is
+taken, so there is no automatic rollback: the check after the update still runs, a fatal error is shown in the row with
+"Check again" and the manual **Change version** link, and Health & log (and Site Health) say that automatic rollback is off.
+
+**Downgrade.** Going back to a release of ProCoders Release older than this one is not supported once a plugin is
+mapped: older releases ignore the plugin settings but keep them.
 
 ## Webhook delivery alerts
 
 For each theme with a webhook secret (its own, the shared one or the wp-config one), the 12-hour check and **Check
 now** also read GitHub's *Recent Deliveries* of the webhook that points at this site (two API calls per repository).
 
-- **Red notice** on admin screens and Site Health *critical*: the newest delivery failed (GitHub's reason, the last
+- **Red notice** on other admin screens (the *Webhook delivery* area of the summary on the plugin's own screen) and Site Health *critical*: the newest delivery failed (GitHub's reason, the last
   successful delivery), the webhook is disabled, or it sends no tag events / not `application/json`. The links open
   the webhook on GitHub and **Health & log**.
 - It clears at the next check that sees a successful delivery, or at once when this site receives a valid signed
@@ -119,7 +199,7 @@ invalid value is ignored (the default is used) and **Health & log** says so.
 - Multisite: main site only.
 - Cloned database: confirm the site again; the copied token and every webhook secret are deleted: enter a new token
   and use **Webhook setup…** -> **Generate secret** per theme. With `PC_THEME_RELEASE_CHANNEL` they stay: replace them.
-- Removing a theme from Theme Release deletes its webhook secret; its webhook's deliveries are then refused (401).
+- Removing a theme from ProCoders Release deletes its webhook secret; its webhook's deliveries are then refused (401).
 - Tunnels that rewrite the host in saved options (Local Live Link / ngrok): handled; the plugin checks every option it
   saves and writes it again when a filter changed it. Opened under another host (the tunnel, then `client.local`), the
   site asks you to confirm its address again.

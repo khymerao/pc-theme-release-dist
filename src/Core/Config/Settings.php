@@ -19,6 +19,7 @@ final readonly class Settings
         public string $boundHost,
         public string $stagingBranch,
         public string $productionBranch,
+        public bool $strictVersion = false,
     ) {
     }
 

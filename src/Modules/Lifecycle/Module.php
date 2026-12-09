@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Modules\Lifecycle;
 
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
+use ProCoders\ThemeRelease\Core\Support\FileTree;
 use ProCoders\ThemeRelease\Core\Support\Keys;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 use ProCoders\ThemeRelease\Domain\Release\Checker;
 use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
@@ -93,6 +95,58 @@ final class Module
     {
         add_action('admin_notices', [self::class, 'renderInertNotice']);
         add_filter('upgrader_pre_download', [self::class, 'refuseOwnPackage'], 10, 4);
+        // Core's plugin update list is network-wide: a subsite rebuilding it keeps the main site's offers for mapped
+        // plugins, and never sends or installs them from elsewhere (spec R1). Read-only: nothing is written here.
+        add_filter('pre_set_site_transient_update_plugins', [self::class, 'keepPluginOffers'], 20);
+        add_filter('http_request_args', [self::class, 'stripPluginCheck'], 10, 2);
+    }
+
+    /** @return list<string> The plugins mapped on the main site (its option, read only). */
+    private static function mappedPlugins(): array
+    {
+        // The plugin option holds only basenames; a stored key of another form is not a plugin and is skipped.
+        $keys = array_map('strval', array_keys((new Storage())->mainSiteArray(Keys::PLUGINS)));
+
+        return array_values(array_filter($keys, static fn (string $key): bool => PackageType::Plugin === PackageType::ofKey($key)));
+    }
+
+    /**
+     * Filter `pre_set_site_transient_update_plugins` on a subsite: for a plugin mapped on the main site, the entry the
+     * main site wrote (marked) stays and any other entry for it is dropped.
+     */
+    public static function keepPluginOffers(mixed $transient): mixed
+    {
+        if (! $transient instanceof \stdClass) {
+            return $transient;
+        }
+        $mapped = self::mappedPlugins();
+        if ([] === $mapped) {
+            return $transient;
+        }
+        $stored = get_site_transient('update_plugins');
+        foreach (['response', 'no_update'] as $list) {
+            $entries = isset($transient->$list) && is_array($transient->$list) ? $transient->$list : [];
+            $kept = is_object($stored) && isset($stored->$list) && is_array($stored->$list) ? $stored->$list : [];
+            foreach ($mapped as $basename) {
+                unset($entries[$basename]);
+                if (isset($kept[$basename]) && UpdateTransient::isMarked($kept[$basename])) {
+                    $entries[$basename] = $kept[$basename];
+                }
+            }
+            $transient->$list = $entries;
+        }
+
+        return $transient;
+    }
+
+    /** Filter `http_request_args` on a subsite: wordpress.org's plugin check never hears of a mapped plugin. */
+    public static function stripPluginCheck(mixed $args, mixed $url = ''): mixed
+    {
+        if (! is_array($args) || ! UpdateTransient::isWpOrgCheck($url, UpdateTransient::WPORG_PLUGIN_CHECK)) {
+            return $args;
+        }
+
+        return UpdateTransient::stripPluginCheck($args, self::mappedPlugins());
     }
 
     public static function onActivate(): void
@@ -148,11 +202,24 @@ final class Module
         self::unschedule();
         // First, while the mappings still tell which unmarked (v1.0.0) entries are the plugin's.
         UpdateTransient::stripOwnEntries($storage);
+        self::deleteBackups();
         foreach (Keys::options() as $option) {
             $storage->delete($option);
         }
         $storage->deleteSite(Keys::SELF_UPDATE);
         $storage->purgeTransients(Keys::PREFIX);
+    }
+
+    /** The verifier's own backup folders under wp-content/upgrade (never the plugins' or themes' files). */
+    private static function deleteBackups(): void
+    {
+        $dirs = glob(WP_CONTENT_DIR . '/upgrade/' . FileTree::BACKUP_PREFIX . '*', GLOB_ONLYDIR);
+        if (false === $dirs) {
+            return;
+        }
+        foreach ($dirs as $dir) {
+            FileTree::deleteBackup($dir);
+        }
     }
 
     public static function schedule(): void
@@ -174,7 +241,7 @@ final class Module
             return;
         }
         echo '<div class="notice notice-warning"><p>'
-            . esc_html__('ProCoders Theme Release runs on the main site of this network only. It does nothing on this site.', 'pc-theme-release')
+            . esc_html__('ProCoders Release runs on the main site of this network only. It does nothing on this site.', 'pc-theme-release')
             . '</p></div>';
     }
 
@@ -186,14 +253,21 @@ final class Module
      */
     public static function refuseOwnPackage(mixed $reply, mixed $package, mixed $upgrader = null, array $hookExtra = []): mixed
     {
-        if (false !== $reply || ! is_string($package) || 1 !== preg_match(GitHubClient::PACKAGE_PATTERN, $package)) {
+        if (false !== $reply || ! is_string($package)) {
             return $reply;
         }
-        // The plugin offers themes only: another updater's plugin zipball is not ours (plan O3).
-        if (! isset($hookExtra['theme']) && isset($hookExtra['plugin'])) {
+        // A plugin mapped on the main site is installed there only, from no source (spec R1, R5d).
+        if (is_string($hookExtra['plugin'] ?? null) && in_array($hookExtra['plugin'], self::mappedPlugins(), true)) {
+            return new \WP_Error('pc_theme_release_main_site_only', __('ProCoders Release manages this plugin from the network admin only. Nothing was installed.', 'pc-theme-release'));
+        }
+        if (1 !== preg_match(GitHubClient::PACKAGE_PATTERN, $package)) {
+            return $reply;
+        }
+        // Another updater's plugin zipball is not ours (plan O3), unless the plugin is mapped on the main site.
+        if (! isset($hookExtra['theme']) && isset($hookExtra['plugin']) && ! in_array($hookExtra['plugin'], self::mappedPlugins(), true)) {
             return $reply;
         }
 
-        return new \WP_Error('pc_theme_release_main_site_only', __('ProCoders Theme Release installs themes on the main site of the network only. Nothing was installed.', 'pc-theme-release'));
+        return new \WP_Error('pc_theme_release_main_site_only', __('ProCoders Release installs themes on the main site of the network only. Nothing was installed.', 'pc-theme-release'));
     }
 }

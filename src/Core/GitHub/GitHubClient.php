@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Core\GitHub;
 
 use ProCoders\ThemeRelease\Core\Security\Secrets;
+use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
@@ -37,12 +38,24 @@ final class GitHubClient
     /** The codeload path of a zipball: /{owner}/{repo}/legacy.zip/{sha} (or /zip/). */
     private const string CODELOAD_PATH = '#^/([^/]+)/([^/]+)/(?:legacy\.)?zip/([0-9a-f]{40})$#';
 
+    /** The token this client's calls use; null: the shared token. */
+    private ?TokenRef $tokenRef = null;
+
     public function __construct(
         private readonly HttpClient $http,
         private readonly Secrets $secrets,
         private readonly Storage $storage,
         private readonly Environment $env,
     ) {
+    }
+
+    /** A client whose calls use the given token (an item's own, or the shared one); this client is unchanged. */
+    public function usingToken(TokenRef $ref): self
+    {
+        $client = clone $this;
+        $client->tokenRef = TokenRef::SHARED === $ref->id ? null : $ref;
+
+        return $client;
     }
 
     /** The package URL core is given for one commit of a repository. */
@@ -380,13 +393,22 @@ final class GitHubClient
     }
 
     /**
-     * The saved token; refused without one, and while the stored rate limit lasts.
+     * The token of this client (the item's own, else the shared one); refused without one, and while its stored rate
+     * limit lasts. An own token that is missing is never replaced by the shared one (spec D5, D15).
      *
      * @throws GitHubError
      */
     private function token(): string
     {
-        $token = $this->secrets->token();
+        $ref = $this->tokenRef;
+        if (null !== $ref) {
+            $token = $ref->value;
+            if (null === $token || '' === $token) {
+                throw new GitHubError(GitHubErrorKind::OwnTokenMissing, 0);
+            }
+        } else {
+            $token = $this->secrets->token();
+        }
         if (null === $token || '' === $token) {
             throw new GitHubError(GitHubErrorKind::NoToken, 0);
         }
@@ -531,18 +553,30 @@ final class GitHubClient
         throw new GitHubError($kind, $status);
     }
 
+    /**
+     * Rate limit and expiry of this client's token (plan R8): the shared token's in the 1.7.x STATE entries, an own
+     * token's in TOKEN_STATE under its id.
+     */
     private function stateInt(string $key): int
     {
-        $value = $this->storage->getArray(Keys::STATE)[$key] ?? 0;
-
-        return is_int($value) ? $value : 0;
+        return TokenRef::readState($this->storage, $this->tokenRef->id ?? TokenRef::SHARED, $key);
     }
 
     /** One key changed on a fresh read of the state option, as Release\StateStore writes it (audit S10). */
     private function setStateInt(string $key, int $value): void
     {
-        $data = $this->storage->freshArray(Keys::STATE);
-        $data[$key] = $value;
-        $this->storage->set(Keys::STATE, $data, false);
+        $ref = $this->tokenRef;
+        if (null === $ref) {
+            $data = $this->storage->freshArray(Keys::STATE);
+            $data[$key] = $value;
+            $this->storage->set(Keys::STATE, $data, false);
+
+            return;
+        }
+        $data = $this->storage->freshArray(Keys::TOKEN_STATE);
+        $entry = is_array($data[$ref->id] ?? null) ? $data[$ref->id] : [];
+        $entry[$key] = $value;
+        $data[$ref->id] = $entry;
+        $this->storage->set(Keys::TOKEN_STATE, $data, false);
     }
 }

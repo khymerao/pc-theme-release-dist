@@ -11,12 +11,13 @@ use ProCoders\ThemeRelease\Core\GitHub\GitHubError;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubErrorKind;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\GitHub\Repository;
+use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
-use ProCoders\ThemeRelease\Domain\Theme\Mapping;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\Mapping;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
 
 /**
  * Re-checks GitHub for one or all mapped repositories (cron, Check now, webhook) and re-injects offers.
@@ -38,7 +39,23 @@ final class Checker
         private readonly StatusLog $log,
         private readonly Storage $storage,
         private readonly Environment $env,
+        private readonly Tokens $tokens,
     ) {
+    }
+
+    /**
+     * The GitHub client of this mapping's token (its own, else the shared one, plan R8). Every entry point takes it
+     * once and passes it down; downloads go through it too (D4).
+     */
+    public function clientFor(Mapping $mapping): GitHubClient
+    {
+        return $this->tokens->client($this->github, $mapping);
+    }
+
+    /** Whether this mapping may be checked now (a channel, and its token: own flag or a usable shared one). */
+    private function operational(Mapping $mapping): bool
+    {
+        return $this->tokens->operational($mapping);
     }
 
     /** @return int Number of repositories checked (0 when the site is not operational). */
@@ -48,11 +65,13 @@ final class Checker
         foreach ($this->mappings->dropInvalid() as $stylesheet) {
             $this->log->add('mapping_dropped_invalid', $stylesheet);
         }
-        if (! $this->site->isOperational()) {
+        // Each item with its own token, or every item with the shared one (plan R8).
+        $usable = array_filter($this->mappings->all(), fn (Mapping $mapping): bool => $this->operational($mapping));
+        if ([] === $usable && ! $this->site->isOperational()) {
             return 0;
         }
         $count = 0;
-        foreach ($this->mappings->all() as $mapping) {
+        foreach ($usable as $mapping) {
             $this->checkMapping($mapping, $trigger);
             $count++;
         }
@@ -67,7 +86,7 @@ final class Checker
     public function checkRepo(RepoName $repo, string $trigger): bool
     {
         $mapping = $this->mappings->findByRepo($repo);
-        if (null === $mapping || ! $this->site->isOperational()) {
+        if (null === $mapping || ! $this->operational($mapping)) {
             return false;
         }
         $this->checkMapping($mapping, $trigger);
@@ -89,10 +108,10 @@ final class Checker
      *
      * @throws ValidationError "repo_public" for a public repository.
      */
-    public function idForNewMapping(RepoName $repo): ?int
+    public function idForNewMapping(RepoName $repo, ?TokenRef $token = null): ?int
     {
         try {
-            $repository = $this->github->repository($repo);
+            $repository = (null === $token ? $this->github : $this->github->usingToken($token))->repository($repo);
         } catch (GitHubError) {
             return null;
         }
@@ -111,10 +130,10 @@ final class Checker
      *
      * @throws GitHubError For failures other than "not found".
      */
-    public function identity(Mapping $mapping): array
+    private function identity(GitHubClient $client, Mapping $mapping): array
     {
         try {
-            $repository = $this->github->repository($mapping->repo);
+            $repository = $client->repository($mapping->repo);
         } catch (GitHubError $error) {
             if (GitHubErrorKind::NotFound === $error->kind) {
                 return [GitHubErrorKind::NotFound->value, null];
@@ -128,7 +147,7 @@ final class Checker
             return [RepoState::REPO_PUBLIC, $repository];
         }
         if (null === $mapping->repoId) {
-            $this->mappings->setRepoId($mapping->stylesheet, $repository->id);
+            $this->mappings->setRepoId($mapping->key, $repository->id);
         }
 
         return [null, $repository];
@@ -145,19 +164,44 @@ final class Checker
      */
     public function confirmForInstall(Mapping $mapping, string $sha): array
     {
-        [$refusal, $repository] = $this->identity($mapping);
+        $client = $this->clientFor($mapping);
+        [$refusal, $repository] = $this->identity($client, $mapping);
         $names = null === $repository?->name || $repository->name->equals($mapping->repo) ? [] : [$repository->name];
         $channel = $this->site->channel();
         if (null !== $refusal || null === $channel) {
             return ['refusal' => $refusal ?? 'not_in_branch', 'names' => $names];
         }
-        $head = $this->github->branchHead($mapping->repo, $mapping->branch($this->site->settings(), $channel));
+        $head = $client->branchHead($mapping->repo, $mapping->branch($this->site->settings(), $channel));
         if (null === $head) {
             return ['refusal' => RepoState::BRANCH_MISSING, 'names' => $names];
         }
-        $contained = 'contained' === $this->github->compare($mapping->repo, $head, $sha)['status'];
+        $contained = 'contained' === $client->compare($mapping->repo, $head, $sha)['status'];
 
         return ['refusal' => $contained ? null : 'not_in_branch', 'names' => $names];
+    }
+
+    /**
+     * The channel tags of a repository about to be installed as a new plugin (spec D6), resolved now and not stored:
+     * the provisional mapping is the repository, its token and its branch. Refusal codes as confirmForInstall().
+     *
+     * @return array{refusal: string|null, state: RepoState|null}
+     *
+     * @throws GitHubError When GitHub could not answer.
+     */
+    public function resolveForInstall(Mapping $mapping): array
+    {
+        $channel = $this->site->channel();
+        if (null === $channel) {
+            return ['refusal' => 'not_in_branch', 'state' => null];
+        }
+        $client = $this->clientFor($mapping);
+        [$refusal] = $this->identity($client, $mapping);
+        if (null !== $refusal) {
+            return ['refusal' => $refusal, 'state' => null];
+        }
+        $branch = $mapping->branch($this->site->settings(), $channel);
+
+        return ['refusal' => null, 'state' => $this->resolve($client, $mapping->repo, $channel, $branch, $client->tags($mapping->repo))];
     }
 
     /**
@@ -168,14 +212,14 @@ final class Checker
     {
         $mapping = $this->mappings->get($stylesheet);
         $channel = $this->site->channel();
-        if (null === $mapping || null === $channel || ! $this->site->isOperational()) {
+        if (null === $mapping || null === $channel || ! $this->operational($mapping)) {
             return;
         }
         $state = $this->state->repo($mapping->repo);
         if ($state->context !== RepoState::contextFor($channel, $mapping->branch($this->site->settings(), $channel))) {
             return;
         }
-        $verdict = $this->withAncestry($mapping, $state);
+        $verdict = $this->withAncestry($this->clientFor($mapping), $mapping, $state);
         if ($verdict !== $state) {
             $this->state->saveRepo($mapping->repo, $verdict);
         }
@@ -193,24 +237,26 @@ final class Checker
             $this->state->forgetDeliveries();
             return;
         }
-        $check = new DeliveryCheck($this->github, $this->state, $this->env);
+        $github = $this->github;
         $endpoint = rest_url(Keys::REST_NAMESPACE . '/webhook');
         $prefix = rest_get_url_prefix();
         $notMapped = [RepoState::REPO_PUBLIC, RepoState::REPO_REPLACED, GitHubErrorKind::NotFound->value];
         foreach ($this->mappings->all() as $mapping) {
-            $inUse = $this->site->webhookInUseFor($mapping->stylesheet, $mapping->repo->full());
+            $inUse = $this->site->webhookInUseFor($mapping->key, $mapping->repo->full());
             if (! $inUse || in_array($this->state->repo($mapping->repo)->error, $notMapped, true)) {
                 // No secret for this theme (it means to receive nothing), or not the mapped repository now: what was
                 // read about it before no longer applies.
                 $this->state->forgetDelivery($mapping->repo);
                 continue;
             }
-            $check->check($mapping->repo, $endpoint, $prefix);
+            // The delivery log is read with the token of the item that owns the webhook (spec C5).
+            (new DeliveryCheck($this->tokens->client($github, $mapping), $this->state, $this->env))->check($mapping->repo, $endpoint, $prefix);
         }
     }
 
     private function checkMapping(Mapping $mapping, string $trigger): void
     {
+        $client = $this->clientFor($mapping);
         $channel = $this->site->channel();
         if (null === $channel) {
             return;
@@ -219,21 +265,21 @@ final class Checker
         $branch = $mapping->branch($this->site->settings(), $channel);
         $context = RepoState::contextFor($channel, $branch);
         try {
-            [$refusal] = $this->identity($mapping);
+            [$refusal] = $this->identity($client, $mapping);
             if (null !== $refusal) {
                 // Not the mapped repository: nothing it listed may be offered, rolled back to or installed.
                 $this->log->add($trigger . '_failed', $mapping->repo->full(), '', GitHubErrorKind::NotFound->value === $refusal ? 404 : 0);
                 $this->state->saveRepo($mapping->repo, new RepoState([], null, [], $this->env->now(), $refusal, $mapping->repo->full(), [], $context));
                 return;
             }
-            $state = $this->resolve($mapping->repo, $channel, $branch, $this->github->tags($mapping->repo));
+            $state = $this->resolve($client, $mapping->repo, $channel, $branch, $client->tags($mapping->repo));
         } catch (GitHubError $error) {
             $failed = $this->failed($previous, $channel, $branch, $error, $mapping->repo);
             $this->log->add($trigger . '_failed', $mapping->repo->full(), '', $error->httpStatus);
             $this->state->saveRepo($mapping->repo, $failed);
             return;
         }
-        $state = $this->withAncestry($this->mappings->get($mapping->stylesheet) ?? $mapping, $state);
+        $state = $this->withAncestry($client, $this->mappings->get($mapping->key) ?? $mapping, $state);
         $this->state->saveRepo($mapping->repo, $state);
         // A round whose newest tag could not be confirmed is reported as failed by Check now; log it apart.
         $event = $state->hasWarning(RepoState::CONTAINMENT_UNKNOWN) ? '_unconfirmed' : '_checked';
@@ -245,7 +291,7 @@ final class Checker
      * Asked only when it decides an offer: a record exists, the commits differ, and the tag is newer than
      * the recorded one. "unknown" when GitHub could not answer (never offered until the next check).
      */
-    private function withAncestry(Mapping $mapping, RepoState $state): RepoState
+    private function withAncestry(GitHubClient $client, Mapping $mapping, RepoState $state): RepoState
     {
         $record = $mapping->record;
         $candidate = $state->offerable;
@@ -257,7 +303,7 @@ final class Checker
             return $state;
         }
         try {
-            $status = $this->github->compareCommits($mapping->repo, $record->sha, $candidate->sha);
+            $status = $client->compareCommits($mapping->repo, $record->sha, $candidate->sha);
         } catch (GitHubError) {
             $status = 'unknown';
         }
@@ -294,7 +340,7 @@ final class Checker
      *
      * @throws GitHubError Only for failures that make the whole result unusable.
      */
-    private function resolve(RepoName $repo, Channel $channel, string $branch, array $tags): RepoState
+    private function resolve(GitHubClient $client, RepoName $repo, Channel $channel, string $branch, array $tags): RepoState
     {
         $context = RepoState::contextFor($channel, $branch);
         // Every tag GitHub listed (both channels): "is the installed tag still on GitHub?" is judged against all of them.
@@ -304,7 +350,7 @@ final class Checker
         }
         $warnings = $tags['truncated'] ? [RepoState::TAGS_TRUNCATED] : [];
         $candidates = self::channelTags($tags['tags'], $channel);
-        $head = [] === $candidates ? '' : $this->github->branchHead($repo, $branch);
+        $head = [] === $candidates ? '' : $client->branchHead($repo, $branch);
         if (null === $head) {
             return new RepoState([], null, $tagShas, $this->env->now(), RepoState::BRANCH_MISSING, $branch, $warnings, $context);
         }
@@ -328,7 +374,7 @@ final class Checker
                 break;
             }
             $budget--;
-            $result = $this->confirm($repo, $head, $tag);
+            $result = $this->confirm($client, $repo, $head, $tag);
             if ($result instanceof ChannelRelease) {
                 $releases[] = $result;
             } elseif ('unknown' === $result && [] === $releases) {
@@ -355,10 +401,10 @@ final class Checker
      * @param array{name: string, sha: string} $tag
      * @return ChannelRelease|'not_contained'|'unknown'
      */
-    private function confirm(RepoName $repo, string $head, array $tag): ChannelRelease|string
+    private function confirm(GitHubClient $client, RepoName $repo, string $head, array $tag): ChannelRelease|string
     {
         try {
-            $result = $this->github->compare($repo, $head, $tag['sha']);
+            $result = $client->compare($repo, $head, $tag['sha']);
         } catch (GitHubError) {
             return 'unknown';
         }

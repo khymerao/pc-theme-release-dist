@@ -16,4 +16,6 @@ enum GitHubErrorKind: string
     case ForeignRedirect = 'github_foreign_redirect';
     case NoToken = 'github_no_token';
     case TooLarge = 'github_too_large';
+    /** The item uses its own token, which is missing, undecryptable or bound to another host (spec D5, D15, D20). */
+    case OwnTokenMissing = 'github_own_token_missing';
 }

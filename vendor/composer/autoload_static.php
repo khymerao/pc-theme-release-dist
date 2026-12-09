@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69
+class ComposerStaticInit8a0e959563243c2cea75fdcb48a33812
 {
     public static $prefixLengthsPsr4 = array (
         'P' =>
@@ -34,14 +34,27 @@ class ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69
         'ProCoders\\ThemeRelease\\Core\\GitHub\\TlsPolicy' => __DIR__ . '/../..' . '/src/Core/GitHub/TlsPolicy.php',
         'ProCoders\\ThemeRelease\\Core\\GitHub\\WpHttpClient' => __DIR__ . '/../..' . '/src/Core/GitHub/WpHttpClient.php',
         'ProCoders\\ThemeRelease\\Core\\GitHub\\Zipball' => __DIR__ . '/../..' . '/src/Core/GitHub/Zipball.php',
+        'ProCoders\\ThemeRelease\\Core\\Security\\ItemTokens' => __DIR__ . '/../..' . '/src/Core/Security/ItemTokens.php',
         'ProCoders\\ThemeRelease\\Core\\Security\\SecretKind' => __DIR__ . '/../..' . '/src/Core/Security/SecretKind.php',
         'ProCoders\\ThemeRelease\\Core\\Security\\SecretSource' => __DIR__ . '/../..' . '/src/Core/Security/SecretSource.php',
         'ProCoders\\ThemeRelease\\Core\\Security\\SecretVault' => __DIR__ . '/../..' . '/src/Core/Security/SecretVault.php',
         'ProCoders\\ThemeRelease\\Core\\Security\\Secrets' => __DIR__ . '/../..' . '/src/Core/Security/Secrets.php',
+        'ProCoders\\ThemeRelease\\Core\\Security\\TokenRef' => __DIR__ . '/../..' . '/src/Core/Security/TokenRef.php',
         'ProCoders\\ThemeRelease\\Core\\Support\\Environment' => __DIR__ . '/../..' . '/src/Core/Support/Environment.php',
+        'ProCoders\\ThemeRelease\\Core\\Support\\FileTree' => __DIR__ . '/../..' . '/src/Core/Support/FileTree.php',
         'ProCoders\\ThemeRelease\\Core\\Support\\Keys' => __DIR__ . '/../..' . '/src/Core/Support/Keys.php',
+        'ProCoders\\ThemeRelease\\Core\\Support\\PackageType' => __DIR__ . '/../..' . '/src/Core/Support/PackageType.php',
         'ProCoders\\ThemeRelease\\Core\\Support\\Storage' => __DIR__ . '/../..' . '/src/Core/Support/Storage.php',
         'ProCoders\\ThemeRelease\\Core\\Support\\ValidationError' => __DIR__ . '/../..' . '/src/Core/Support/ValidationError.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\BranchOverrides' => __DIR__ . '/../..' . '/src/Domain/Package/BranchOverrides.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\InstallRecord' => __DIR__ . '/../..' . '/src/Domain/Package/InstallRecord.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\ItemStore' => __DIR__ . '/../..' . '/src/Domain/Package/ItemStore.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\Mapping' => __DIR__ . '/../..' . '/src/Domain/Package/Mapping.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\MappingRepository' => __DIR__ . '/../..' . '/src/Domain/Package/MappingRepository.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\PendingStore' => __DIR__ . '/../..' . '/src/Domain/Package/PendingStore.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\Plugins' => __DIR__ . '/../..' . '/src/Domain/Package/Plugins.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\Themes' => __DIR__ . '/../..' . '/src/Domain/Package/Themes.php',
+        'ProCoders\\ThemeRelease\\Domain\\Package\\VersionRefusal' => __DIR__ . '/../..' . '/src/Domain/Package/VersionRefusal.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\ChannelRelease' => __DIR__ . '/../..' . '/src/Domain/Release/ChannelRelease.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\Checker' => __DIR__ . '/../..' . '/src/Domain/Release/Checker.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\DeliveryCheck' => __DIR__ . '/../..' . '/src/Domain/Release/DeliveryCheck.php',
@@ -50,27 +63,32 @@ class ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69
         'ProCoders\\ThemeRelease\\Domain\\Release\\SemVer' => __DIR__ . '/../..' . '/src/Domain/Release/SemVer.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\StateStore' => __DIR__ . '/../..' . '/src/Domain/Release/StateStore.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\StatusLog' => __DIR__ . '/../..' . '/src/Domain/Release/StatusLog.php',
+        'ProCoders\\ThemeRelease\\Domain\\Release\\Tokens' => __DIR__ . '/../..' . '/src/Domain/Release/Tokens.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\UpdateTransient' => __DIR__ . '/../..' . '/src/Domain/Release/UpdateTransient.php',
         'ProCoders\\ThemeRelease\\Domain\\SelfUpdate\\Lookup' => __DIR__ . '/../..' . '/src/Domain/SelfUpdate/Lookup.php',
         'ProCoders\\ThemeRelease\\Domain\\SelfUpdate\\Source' => __DIR__ . '/../..' . '/src/Domain/SelfUpdate/Source.php',
         'ProCoders\\ThemeRelease\\Domain\\Status\\Health' => __DIR__ . '/../..' . '/src/Domain/Status/Health.php',
         'ProCoders\\ThemeRelease\\Domain\\Status\\HealthItem' => __DIR__ . '/../..' . '/src/Domain/Status/HealthItem.php',
+        'ProCoders\\ThemeRelease\\Domain\\Status\\ItemStatus' => __DIR__ . '/../..' . '/src/Domain/Status/ItemStatus.php',
         'ProCoders\\ThemeRelease\\Domain\\Status\\Offers' => __DIR__ . '/../..' . '/src/Domain/Status/Offers.php',
-        'ProCoders\\ThemeRelease\\Domain\\Status\\ThemeStatus' => __DIR__ . '/../..' . '/src/Domain/Status/ThemeStatus.php',
-        'ProCoders\\ThemeRelease\\Domain\\Theme\\InstallRecord' => __DIR__ . '/../..' . '/src/Domain/Theme/InstallRecord.php',
-        'ProCoders\\ThemeRelease\\Domain\\Theme\\Mapping' => __DIR__ . '/../..' . '/src/Domain/Theme/Mapping.php',
-        'ProCoders\\ThemeRelease\\Domain\\Theme\\MappingRepository' => __DIR__ . '/../..' . '/src/Domain/Theme/MappingRepository.php',
-        'ProCoders\\ThemeRelease\\Domain\\Theme\\Themes' => __DIR__ . '/../..' . '/src/Domain/Theme/Themes.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Action' => __DIR__ . '/../..' . '/src/Modules/Admin/Action.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Actions' => __DIR__ . '/../..' . '/src/Modules/Admin/Actions.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\BranchSetup' => __DIR__ . '/../..' . '/src/Modules/Admin/BranchSetup.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\ChangeVersion' => __DIR__ . '/../..' . '/src/Modules/Admin/ChangeVersion.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\ConfirmationView' => __DIR__ . '/../..' . '/src/Modules/Admin/ConfirmationView.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Input' => __DIR__ . '/../..' . '/src/Modules/Admin/Input.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\ItemCells' => __DIR__ . '/../..' . '/src/Modules/Admin/ItemCells.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\MessageCode' => __DIR__ . '/../..' . '/src/Modules/Admin/MessageCode.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Module' => __DIR__ . '/../..' . '/src/Modules/Admin/Module.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\PluginsListTable' => __DIR__ . '/../..' . '/src/Modules/Admin/PluginsListTable.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\PluginsTab' => __DIR__ . '/../..' . '/src/Modules/Admin/PluginsTab.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Screen' => __DIR__ . '/../..' . '/src/Modules/Admin/Screen.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Tab' => __DIR__ . '/../..' . '/src/Modules/Admin/Tab.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\ThemesListTable' => __DIR__ . '/../..' . '/src/Modules/Admin/ThemesListTable.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\ThemesTab' => __DIR__ . '/../..' . '/src/Modules/Admin/ThemesTab.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\TokenSetup' => __DIR__ . '/../..' . '/src/Modules/Admin/TokenSetup.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\View' => __DIR__ . '/../..' . '/src/Modules/Admin/View.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\WebhookSetup' => __DIR__ . '/../..' . '/src/Modules/Admin/WebhookSetup.php',
         'ProCoders\\ThemeRelease\\Modules\\Health\\Module' => __DIR__ . '/../..' . '/src/Modules/Health/Module.php',
         'ProCoders\\ThemeRelease\\Modules\\Lifecycle\\Module' => __DIR__ . '/../..' . '/src/Modules/Lifecycle/Module.php',
         'ProCoders\\ThemeRelease\\Modules\\SelfUpdate\\Module' => __DIR__ . '/../..' . '/src/Modules/SelfUpdate/Module.php',
@@ -78,8 +96,12 @@ class ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69
         'ProCoders\\ThemeRelease\\Modules\\Update\\InstallFlow' => __DIR__ . '/../..' . '/src/Modules/Update/InstallFlow.php',
         'ProCoders\\ThemeRelease\\Modules\\Update\\InstallMode' => __DIR__ . '/../..' . '/src/Modules/Update/InstallMode.php',
         'ProCoders\\ThemeRelease\\Modules\\Update\\Installer' => __DIR__ . '/../..' . '/src/Modules/Update/Installer.php',
+        'ProCoders\\ThemeRelease\\Modules\\Update\\LoopbackClient' => __DIR__ . '/../..' . '/src/Modules/Update/LoopbackClient.php',
         'ProCoders\\ThemeRelease\\Modules\\Update\\Module' => __DIR__ . '/../..' . '/src/Modules/Update/Module.php',
+        'ProCoders\\ThemeRelease\\Modules\\Update\\SiteProbe' => __DIR__ . '/../..' . '/src/Modules/Update/SiteProbe.php',
+        'ProCoders\\ThemeRelease\\Modules\\Update\\Verifier' => __DIR__ . '/../..' . '/src/Modules/Update/Verifier.php',
         'ProCoders\\ThemeRelease\\Modules\\Update\\WpCoreUpgrader' => __DIR__ . '/../..' . '/src/Modules/Update/WpCoreUpgrader.php',
+        'ProCoders\\ThemeRelease\\Modules\\Update\\WpLoopbackClient' => __DIR__ . '/../..' . '/src/Modules/Update/WpLoopbackClient.php',
         'ProCoders\\ThemeRelease\\Modules\\Webhook\\Module' => __DIR__ . '/../..' . '/src/Modules/Webhook/Module.php',
         'ProCoders\\ThemeRelease\\Modules\\Webhook\\WebhookResult' => __DIR__ . '/../..' . '/src/Modules/Webhook/WebhookResult.php',
         'ProCoders\\ThemeRelease\\Plugin' => __DIR__ . '/../..' . '/src/Plugin.php',
@@ -89,9 +111,9 @@ class ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit47e68d9f2a42382be6b4dcc7d35dfd69::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit8a0e959563243c2cea75fdcb48a33812::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit8a0e959563243c2cea75fdcb48a33812::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit8a0e959563243c2cea75fdcb48a33812::$classMap;
 
         }, null, ClassLoader::class);
     }

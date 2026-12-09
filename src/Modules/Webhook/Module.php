@@ -14,8 +14,8 @@ use ProCoders\ThemeRelease\Core\Support\ValidationError;
 use ProCoders\ThemeRelease\Domain\Release\Checker;
 use ProCoders\ThemeRelease\Domain\Release\StateStore;
 use ProCoders\ThemeRelease\Domain\Release\StatusLog;
-use ProCoders\ThemeRelease\Domain\Theme\Mapping;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\Mapping;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
 
 /**
  * POST /wp-json/pc-theme-release/v1/webhook, the only public endpoint of the plugin. The payload is
@@ -185,7 +185,7 @@ final class Module
         }
         $header = $request->get_header('x_hub_signature_256');
         foreach ($this->candidates($payload) as $mapping) {
-            $secret = $this->secrets->webhookSecretFor($mapping->stylesheet, $mapping->repo->full());
+            $secret = $this->secrets->webhookSecretFor($mapping->key, $mapping->repo->full());
             if (null !== $secret && self::signatureMatches($secret, $body, $header)) {
                 return [$mapping, $payload];
             }
@@ -214,7 +214,7 @@ final class Module
         $candidates = [];
         foreach ($this->mappings->all() as $mapping) {
             if (null !== $id && $id === $mapping->repoId) {
-                $candidates[$mapping->stylesheet] = $mapping;
+                $candidates[$mapping->key] = $mapping;
             }
         }
         $full = $repository['full_name'] ?? null;
@@ -225,7 +225,7 @@ final class Module
         }
         $byName = null === $name ? null : $this->mappings->findByRepo($name);
         if (null !== $byName && (null === $byName->repoId || null === $id || $id === $byName->repoId)) {
-            $candidates[$byName->stylesheet] = $byName;
+            $candidates[$byName->key] = $byName;
         }
 
         return array_values($candidates);
@@ -254,7 +254,8 @@ final class Module
     private function dispatch(string $event, array $payload, Mapping $mapping): WebhookResult
     {
         if ('ping' === $event) {
-            $this->log->add('webhook_ping');
+            // The delivery was verified against this mapping's secret: the log names its repository (e2e fixes #9).
+            $this->log->add('webhook_ping', $mapping->repo->full());
             return WebhookResult::ok();
         }
         if (! self::isTagEvent($event, $payload)) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Domain\Release;
 
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
+use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 
@@ -130,6 +131,14 @@ final class StateStore
         $value = $this->storage->getArray(Keys::STATE)[$key] ?? 0;
 
         return is_int($value) ? $value : 0;
+    }
+
+    /**
+     * A scalar entry of one token's state (plan R8): the shared token's in STATE, an own token's in TOKEN_STATE by id.
+     */
+    public function tokenInt(string $tokenId, string $key): int
+    {
+        return TokenRef::readState($this->storage, $tokenId, $key);
     }
 
     public function setInt(string $key, int $value): void

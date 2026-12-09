@@ -5,12 +5,23 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Modules\Update;
 
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
+use ProCoders\ThemeRelease\Core\GitHub\GitHubError;
+use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
+use ProCoders\ThemeRelease\Domain\Package\BranchOverrides;
+use ProCoders\ThemeRelease\Domain\Package\Plugins;
 use ProCoders\ThemeRelease\Domain\Release\ChannelRelease;
+use ProCoders\ThemeRelease\Domain\Release\Checker;
+use ProCoders\ThemeRelease\Domain\Release\StatusLog;
+use ProCoders\ThemeRelease\Domain\Package\InstallRecord;
+use ProCoders\ThemeRelease\Domain\Package\Mapping;
+use ProCoders\ThemeRelease\Domain\Release\SemVer;
 use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
+use ProCoders\ThemeRelease\Domain\Package\VersionRefusal;
 use ProCoders\ThemeRelease\Domain\Status\Offers;
-use ProCoders\ThemeRelease\Domain\Status\ThemeStatus;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
 
 /**
  * The plugin screen's installs — a rollback to a chosen channel tag, or a switch to the newest channel
@@ -23,12 +34,105 @@ final class InstallFlow
     /** @var array<string, mixed>|null the update entry core reads while commit() runs */
     private ?array $pendingEntry = null;
 
+    /** The plugin update entry core's bulk upgrader reads while a plugin rollback or switch runs. */
+    private ?\stdClass $pendingPlugin = null;
+
     public function __construct(
         private readonly MappingRepository $mappings,
         private readonly Offers $offers,
         private readonly Installer $installer,
         private readonly CoreUpgrader $core,
+        private readonly Checker $checker,
+        private readonly StatusLog $log,
+        private readonly Plugins $plugins,
     ) {
+    }
+
+    /**
+     * Installs a plugin from its private repository (spec D6, C9): the newest channel tag, into a folder named after
+     * the lower-cased repository, left inactive. The mapping (with its record) is created only after core's install
+     * succeeded. Everything is checked before any download, inside the lock (so a double submit installs once).
+     *
+     * @return string The new plugin's basename.
+     *
+     * @throws ValidationError
+     */
+    public function installFromRepository(RepoName $repo, BranchOverrides $branches): string
+    {
+        self::requireFileMods();
+        $folder = strtolower($repo->name);
+        if (1 !== preg_match('/^[a-z0-9][a-z0-9._-]{0,99}$/', $folder) || str_contains($folder, '..')) {
+            throw new ValidationError('invalid_repo');
+        }
+        if (! $this->core->acquireLock()) {
+            throw new ValidationError('install_running');
+        }
+        try {
+            if (null !== $this->mappings->findByRepo($repo)) {
+                throw new ValidationError('repo_already_mapped');
+            }
+            if (is_dir(WP_PLUGIN_DIR . '/' . $folder) || [] !== $this->plugins->inFolder($folder)) {
+                throw new ValidationError('plugin_folder_exists');
+            }
+            $provisional = new Mapping($folder . '/', $repo, $branches, null, false, $this->checker->idForNewMapping($repo), null, PackageType::Plugin);
+            try {
+                $resolved = $this->checker->resolveForInstall($provisional);
+            } catch (GitHubError) {
+                throw new ValidationError('check_failed');
+            }
+            $state = $resolved['state'];
+            $target = $state?->offerable;
+            if (null !== $resolved['refusal']) {
+                throw new ValidationError('invalid_repo');
+            }
+            if (null === $state || null === $target) {
+                // Tags exist, but none is a version tag (v1.0 has two numbers): say what a tag must look like (#2).
+                throw new ValidationError(null !== $state && self::noVersionTag(array_keys($state->tagShas)) ? 'no_version_tags' : 'no_channel_tag');
+            }
+            $this->installer->expectFresh($provisional, $target->sha, $target->tag);
+            $result = $this->core->installPlugin(GitHubClient::packageUrl($repo, $target->sha), sprintf(
+                /* translators: 1: owner/repo, 2: tag */
+                __('Installing plugin %1$s %2$s', 'pc-theme-release'),
+                $repo->full(),
+                $target->tag
+            ));
+            $installed = $this->installer->freshResult();
+            if (true !== $result || null === $installed) {
+                $this->log->add('install_failed', $repo->full(), $target->tag, 0, 'plugin');
+                throw new ValidationError('install_failed');
+            }
+            wp_clean_plugins_cache(false);
+            $repoId = $provisional->repoId;
+            $this->mappings->addPlugin($installed['basename'], $repo->full(), $branches, static fn (): ?int => $repoId);
+            $mismatch = ! SemVer::matchesTag($target->tag, $installed['version']);
+            $this->mappings->recordInstall($installed['basename'], new InstallRecord($target->tag, $target->sha, $this->installer->now(), $mismatch), false);
+            $this->log->add('installed', $repo->full(), $target->tag, 0, 'plugin');
+            // Every installed mismatch is logged after the install event (spec C3), a fresh install too (e2e fixes #3).
+            if ($mismatch) {
+                $this->log->add('version_mismatch', $repo->full(), $target->tag, 0, VersionRefusal::detail(PackageType::Plugin, $installed['version']));
+            }
+
+            return $installed['basename'];
+        } finally {
+            $this->installer->clearFresh();
+            $this->core->releaseLock();
+        }
+    }
+
+    /**
+     * Whether a repository has tags and none of them parses as a version (vX.Y.Z), whatever its channel.
+     *
+     * @param list<string|int> $tags
+     */
+    private static function noVersionTag(array $tags): bool
+    {
+        foreach ($tags as $tag) {
+            if (null !== SemVer::parse((string) $tag)) {
+                return false;
+            }
+        }
+
+        return [] !== $tags;
     }
 
     /**
@@ -57,6 +161,10 @@ final class InstallFlow
         $status = $this->available($stylesheet);
         if ($status->mapping->frozen) {
             throw new ValidationError('theme_frozen');
+        }
+        // The newest channel tag was refused by the strict version check: say so, not "no switch needed" (plan O4).
+        if (null !== $status->refused) {
+            throw new ValidationError('version_refused');
         }
 
         return $status->switchTarget ?? throw new ValidationError('switch_not_needed');
@@ -109,12 +217,32 @@ final class InstallFlow
         return $transient;
     }
 
+    /** "Check again" on an item's row: the verifier probes now and marks the row (R11); its verdict state. */
+    public function checkAgain(string $key): string
+    {
+        return $this->installer->checkAgain($key);
+    }
+
+    /** Filter `site_transient_update_plugins`, only while a plugin rollback or switch runs: points core at the target. */
+    public function injectPendingPlugin(mixed $transient): mixed
+    {
+        if (null === $this->pendingPlugin || ! is_string($this->pendingPlugin->plugin ?? null)) {
+            return $transient;
+        }
+        $transient = $transient instanceof \stdClass ? $transient : new \stdClass();
+        $response = isset($transient->response) && is_array($transient->response) ? $transient->response : [];
+        $response[$this->pendingPlugin->plugin] = $this->pendingPlugin;
+        $transient->response = $response;
+
+        return $transient;
+    }
+
     /**
      * The status of a managed theme that can be installed over.
      *
      * @throws ValidationError
      */
-    private function available(string $stylesheet): ThemeStatus
+    private function available(string $stylesheet): ItemStatus
     {
         $status = $this->offers->evaluate($this->mappings->require($stylesheet));
         if ($status->unavailable()) {
@@ -141,13 +269,21 @@ final class InstallFlow
         $mapping = $this->mappings->get($stylesheet);
         try {
             $this->installer->expect($stylesheet, $target->sha, $mode, $target->tag);
-            $this->pendingEntry = null === $mapping
-                ? null
-                : UpdateTransient::entry($stylesheet, $target->versionLabel(), '', GitHubClient::packageUrl($mapping->repo, $target->sha), false);
+            $type = $this->mappings->typeOf($stylesheet);
+            $this->pendingEntry = null;
+            $this->pendingPlugin = null;
+            if (null !== $mapping && PackageType::Plugin === $type) {
+                $this->pendingPlugin = UpdateTransient::pluginEntry($stylesheet, $target->versionLabel(), 'https://github.com/' . $mapping->repo->full(), GitHubClient::packageUrl($mapping->repo, $target->sha), true);
+            } elseif (null !== $mapping) {
+                $this->pendingEntry = UpdateTransient::entry($stylesheet, $target->versionLabel(), '', GitHubClient::packageUrl($mapping->repo, $target->sha), false);
+            }
             add_filter('site_transient_update_themes', [$this, 'injectPending'], 99);
+            add_filter('site_transient_update_plugins', [$this, 'injectPendingPlugin'], PHP_INT_MAX);
 
-            return $this->core->upgrade($stylesheet, self::title($mode, $target));
+            return $this->core->upgrade($stylesheet, $type, self::title($mode, $target, $type));
         } finally {
+            remove_filter('site_transient_update_plugins', [$this, 'injectPendingPlugin'], PHP_INT_MAX);
+            $this->pendingPlugin = null;
             remove_filter('site_transient_update_themes', [$this, 'injectPending'], 99);
             $this->pendingEntry = null;
             $this->installer->clearExpected($stylesheet);
@@ -156,8 +292,15 @@ final class InstallFlow
     }
 
     /** The upgrader screen's heading: what this install does. */
-    private static function title(InstallMode $mode, ChannelRelease $target): string
+    private static function title(InstallMode $mode, ChannelRelease $target, PackageType $type): string
     {
+        if (PackageType::Plugin === $type) {
+            return InstallMode::Switch === $mode
+                /* translators: %s: tag, e.g. v1.2.0 */
+                ? sprintf(__('Switching plugin to %s', 'pc-theme-release'), $target->tag)
+                : __('Rolling back plugin', 'pc-theme-release');
+        }
+
         return match ($mode) {
             InstallMode::Switch => sprintf(
                 /* translators: %s: tag, e.g. v1.2.0 */

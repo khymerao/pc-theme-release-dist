@@ -40,6 +40,7 @@ final class SiteContext
             is_string($stored['host'] ?? null) ? $stored['host'] : '',
             self::branchOrDefault($stored['staging_branch'] ?? null, Settings::DEFAULT_STAGING_BRANCH),
             self::branchOrDefault($stored['production_branch'] ?? null, Settings::DEFAULT_PRODUCTION_BRANCH),
+            true === ($stored['strict_version'] ?? false),
         );
     }
 
@@ -98,6 +99,17 @@ final class SiteContext
         $stored['staging_branch'] = self::validBranch($stagingBranch);
         $stored['production_branch'] = self::validBranch($productionBranch);
         $stored['host'] = $this->currentHost();
+        // Not autoloaded: only the plugin's own requests read it (footprint 4).
+        $this->storage->set(Keys::SETTINGS, $stored, false);
+    }
+
+    /**
+     * The strict version check (strict version check spec C1): stored with the other settings, host binding unchanged.
+     */
+    public function saveStrictVersion(bool $on): void
+    {
+        $stored = $this->storage->getArray(Keys::SETTINGS);
+        $stored['strict_version'] = $on;
         // Not autoloaded: only the plugin's own requests read it (footprint 4).
         $this->storage->set(Keys::SETTINGS, $stored, false);
     }

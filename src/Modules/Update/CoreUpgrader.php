@@ -4,14 +4,23 @@ declare(strict_types=1);
 
 namespace ProCoders\ThemeRelease\Modules\Update;
 
+use ProCoders\ThemeRelease\Core\Support\PackageType;
+
 /**
  * Core's upgrader machinery: Theme_Upgrader, the WP_Upgrader option lock and WP_Filesystem on the
  * unpacked package. The boundary the install flow is tested against.
  */
 interface CoreUpgrader
 {
-    /** Runs core's Theme_Upgrader::upgrade() for one theme under the given screen heading; true on success. */
-    public function upgrade(string $stylesheet, string $title): bool|\WP_Error;
+    /**
+     * Runs core's upgrader for one item under the given screen heading; true on success. A theme (stylesheet) goes
+     * through Theme_Upgrader::upgrade(), a plugin (basename "folder/file.php") through Plugin_Upgrader::bulk_upgrade(),
+     * which keeps its activation untouched (spec D18).
+     */
+    public function upgrade(string $key, PackageType $type, string $title): bool|\WP_Error;
+
+    /** Runs core's Plugin_Upgrader::install() for a package not installed yet (left inactive); true on success. */
+    public function installPlugin(string $package, string $title): bool|\WP_Error;
 
     /** Takes the plugin's upgrader lock; false when another run holds it. */
     public function acquireLock(): bool;
@@ -28,5 +37,21 @@ interface CoreUpgrader
     /** @return array{name: string, text_domain: string, version: string} */
     public function themeHeaders(string $styleCss): array;
 
+    /** @return array{name: string, version: string} The Plugin Name and Version headers of a plugin's main file. */
+    public function pluginHeaders(string $mainFile): array;
+
     public function move(string $from, string $to): bool;
+
+    /**
+     * Ends the maintenance mode core's Theme_Upgrader started for the active theme (`upgrader_pre_install`) when
+     * the plugin refuses its package in `upgrader_source_selection`: core only lifts it on `upgrader_post_install`,
+     * which a refusal never reaches. A bulk run lifts it itself, so only a single run of the active theme is touched.
+     */
+    public function endMaintenance(mixed $upgrader, string $stylesheet): void;
+
+    /**
+     * Deletes core's working directory of an unpacked package (`wp-content/upgrade/<name>`) after the plugin refused
+     * it: core lifts it only after a successful copy. A path outside the upgrade folder is never touched.
+     */
+    public function deleteWorkingDir(string $remoteSource): void;
 }

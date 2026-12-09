@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ProCoders\ThemeRelease\Domain\Theme;
+namespace ProCoders\ThemeRelease\Domain\Package;
 
 /**
  * What the plugin installed last for a theme (spec call 2): the source of truth for comparisons.

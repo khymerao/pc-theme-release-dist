@@ -12,13 +12,19 @@ use ProCoders\ThemeRelease\Domain\Release\ChannelRelease;
 use ProCoders\ThemeRelease\Domain\Release\RepoState;
 use ProCoders\ThemeRelease\Domain\Release\SemVer;
 use ProCoders\ThemeRelease\Domain\Release\StateStore;
-use ProCoders\ThemeRelease\Domain\Theme\InstallRecord;
-use ProCoders\ThemeRelease\Domain\Theme\Mapping;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
-use ProCoders\ThemeRelease\Domain\Theme\Themes;
+use ProCoders\ThemeRelease\Domain\Release\Tokens;
+use ProCoders\ThemeRelease\Domain\Package\ItemStore;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
+use ProCoders\ThemeRelease\Domain\Package\Plugins;
+use ProCoders\ThemeRelease\Domain\Package\InstallRecord;
+use ProCoders\ThemeRelease\Domain\Package\Mapping;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\Themes;
+use ProCoders\ThemeRelease\Domain\Package\VersionRefusal;
 
 /**
- * Decides, from stored state only (no HTTP), what each mapped theme is offered.
+ * Decides, from stored state only (no HTTP), what each mapped theme or plugin is offered. One decision for both types
+ * (spec C1): only reading the item on disk differs.
  */
 final class Offers
 {
@@ -27,7 +33,16 @@ final class Offers
         private readonly StateStore $state,
         private readonly Themes $themes,
         private readonly SiteContext $site,
+        private readonly Plugins $plugins,
+        private readonly ItemStore $items,
+        private readonly Tokens $tokens,
     ) {
+    }
+
+    /** @return array<string, ItemStatus> The statuses of one type's mappings. */
+    public function ofType(PackageType $type): array
+    {
+        return array_filter($this->all(), static fn (ItemStatus $status): bool => $type === $status->mapping->type);
     }
 
     /**
@@ -51,7 +66,7 @@ final class Offers
         return array_values(array_map(static fn (Mapping $mapping): RepoName => $mapping->repo, $this->mappings->all()));
     }
 
-    /** @return array<string, ThemeStatus> */
+    /** @return array<string, ItemStatus> */
     public function all(): array
     {
         $result = [];
@@ -62,11 +77,12 @@ final class Offers
         return $result;
     }
 
-    public function evaluate(Mapping $mapping): ThemeStatus
+    public function evaluate(Mapping $mapping): ItemStatus
     {
         $state = $this->currentState($mapping);
-        $missing = ! $this->themes->exists($mapping->stylesheet);
-        $conflict = ! $missing && $this->themes->managedByGitUpdater($mapping->stylesheet);
+        $missing = ! $this->exists($mapping);
+        $conflictReason = $missing ? null : $this->otherUpdater($mapping);
+        $conflict = null !== $conflictReason;
         $record = $mapping->record;
         $label = $this->installedLabel($mapping, $missing);
         $installed = SemVer::parse($label);
@@ -74,12 +90,22 @@ final class Offers
         $outOfChannel = self::outOfChannel($record, $installed, $channel, $state);
         $available = ! $missing && ! $conflict && ! $mapping->frozen;
         [$offer, $switchTarget] = $available ? self::offerFor($state->offerable, $record, $installed, $outOfChannel) : [null, null];
+        $refused = self::refusedOffer($offer, $mapping, $this->site->settings()->strictVersion);
+        if (null !== $refused) {
+            [$offer, $switchTarget] = [null, null];
+        }
         $ancestry = null === $offer || null !== $switchTarget ? null : self::ancestryRefusal($state, $record, $offer);
         if (null !== $ancestry) {
             $offer = null;
         }
+        // A tag an automatic rollback refused is not offered again while it names that commit (C19, R11).
+        $failed = $this->failedOffer($offer, $mapping);
+        if (null !== $failed) {
+            [$offer, $switchTarget] = [null, null];
+        }
+        $tokenId = $this->tokens->ref($mapping)->id;
 
-        return new ThemeStatus(
+        return new ItemStatus(
             $mapping,
             $state,
             $label,
@@ -88,15 +114,65 @@ final class Offers
             $conflict,
             null !== $record && isset($state->tagShas[$record->tag]) && $state->tagShas[$record->tag] !== $record->sha,
             self::tagDeleted($record, $state),
-            self::rollbackTargets($state, $record),
+            self::rollbackTargets($state, $record, $this->items->failed($mapping->key)),
             self::tagOtherChannel($record, $channel, $state),
-            $this->state->int(Keys::RATE_LIMITED_UNTIL),
+            $this->state->tokenInt($tokenId, Keys::RATE_LIMITED_UNTIL),
             $outOfChannel,
             $switchTarget,
             $channel,
             null === $channel ? '' : $mapping->branch($this->site->settings(), $channel),
             $ancestry,
+            $refused,
+            $conflictReason ?? '',
+            $failed,
+            $this->tokens->ownTokenMissing($mapping),
+            $this->items->verification($mapping->key),
+            PackageType::Plugin === $mapping->type && ! $missing && '' === $this->plugins->updateUri($mapping->key),
         );
+    }
+
+    private function exists(Mapping $mapping): bool
+    {
+        return PackageType::Plugin === $mapping->type ? $this->plugins->exists($mapping->key) : $this->themes->exists($mapping->key);
+    }
+
+    /**
+     * Who else manages the item, or null: Git Updater for a theme (spec call 19); Git Updater or a foreign `Update URI`
+     * for a plugin, re-evaluated at every status build (R7).
+     */
+    private function otherUpdater(Mapping $mapping): ?string
+    {
+        if (PackageType::Plugin === $mapping->type) {
+            return $this->plugins->otherUpdater($mapping->key, $mapping->repo->full());
+        }
+
+        return $this->themes->managedByGitUpdater($mapping->key) ? 'git_updater' : null;
+    }
+
+    /** The offer when it is exactly the tag and commit an automatic rollback refused (C19). */
+    private function failedOffer(?ChannelRelease $offer, Mapping $mapping): ?ChannelRelease
+    {
+        $failed = $this->items->failed($mapping->key);
+        if (null === $failed || null === $offer) {
+            return null;
+        }
+
+        return $failed['tag'] === $offer->tag && $failed['sha'] === $offer->sha ? $offer : null;
+    }
+
+    /**
+     * The strict version check's refusal of exactly this offer (same tag, same commit), while strict mode is on (spec
+     * C5): the tag is then neither offered nor a switch target. A moved tag, a newer tag or another tag on the same
+     * commit is a different offer and is offered (and checked) again.
+     */
+    private static function refusedOffer(?ChannelRelease $offer, Mapping $mapping, bool $strict): ?VersionRefusal
+    {
+        $refusal = $mapping->refusal;
+        if (! $strict || null === $refusal || null === $offer) {
+            return null;
+        }
+
+        return $refusal->tag === $offer->tag && $refusal->sha === $offer->sha ? $refusal : null;
     }
 
     /**
@@ -114,10 +190,10 @@ final class Offers
         }
         $status = $state->ancestryFor($record->sha, $offer->sha);
         if (null === $status || 'unknown' === $status) {
-            return ThemeStatus::ANCESTRY_UNCONFIRMED;
+            return ItemStatus::ANCESTRY_UNCONFIRMED;
         }
 
-        return in_array($status, RepoState::DESCENDANT, true) ? null : ThemeStatus::ANCESTRY_NOT_NEWER;
+        return in_array($status, RepoState::DESCENDANT, true) ? null : ItemStatus::ANCESTRY_NOT_NEWER;
     }
 
     /** The recorded tag, else the style.css version; empty when the theme is missing and nothing is recorded. */
@@ -130,7 +206,7 @@ final class Offers
             return '';
         }
 
-        return $this->themes->version($mapping->stylesheet);
+        return PackageType::Plugin === $mapping->type ? $this->plugins->version($mapping->key) : $this->themes->version($mapping->key);
     }
 
     /**
@@ -176,12 +252,19 @@ final class Offers
             && $version->isPrerelease() !== $channel->takesPrerelease();
     }
 
-    /** @return list<ChannelRelease> Every channel release except the recorded one. */
-    private static function rollbackTargets(RepoState $state, ?InstallRecord $record): array
+    /**
+     * Every channel release except the recorded one and the one an automatic rollback refused (same tag and commit,
+     * C19/R11) until "Offer again" clears it: the row's rollback links, Change version and the commit's re-check.
+     *
+     * @param array{tag: string, sha: string}|null $failed
+     * @return list<ChannelRelease>
+     */
+    private static function rollbackTargets(RepoState $state, ?InstallRecord $record, ?array $failed = null): array
     {
         return array_values(array_filter(
             $state->releases,
-            static fn (ChannelRelease $release): bool => null === $record || $release->tag !== $record->tag,
+            static fn (ChannelRelease $release): bool => (null === $record || $release->tag !== $record->tag)
+                && (null === $failed || $failed['tag'] !== $release->tag || $failed['sha'] !== $release->sha),
         ));
     }
 
@@ -202,11 +285,11 @@ final class Offers
             return null;
         }
         if ($installed->isPrerelease() !== $channel->takesPrerelease()) {
-            return ThemeStatus::OUT_OF_CHANNEL_SUFFIX;
+            return ItemStatus::OUT_OF_CHANNEL_SUFFIX;
         }
         $best = $state->offerable;
         if (null !== $record && null !== $best && isset($state->tagShas[$record->tag]) && $installed->compare($best->version()) > 0) {
-            return ThemeStatus::OUT_OF_CHANNEL_BRANCH;
+            return ItemStatus::OUT_OF_CHANNEL_BRANCH;
         }
 
         return null;

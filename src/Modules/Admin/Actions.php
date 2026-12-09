@@ -9,15 +9,28 @@ use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\Security\SecretKind;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\FileTree;
+use ProCoders\ThemeRelease\Core\GitHub\RepoName;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
+use ProCoders\ThemeRelease\Domain\Package\ItemStore;
+use ProCoders\ThemeRelease\Domain\Package\Mapping;
+use ProCoders\ThemeRelease\Domain\Package\PendingStore;
+use ProCoders\ThemeRelease\Domain\Package\Plugins;
 use ProCoders\ThemeRelease\Domain\Release\Checker;
+use ProCoders\ThemeRelease\Domain\Release\Tokens;
+use ProCoders\ThemeRelease\Domain\Release\SemVer;
 use ProCoders\ThemeRelease\Domain\Release\StateStore;
 use ProCoders\ThemeRelease\Domain\Release\StatusLog;
 use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
+use ProCoders\ThemeRelease\Domain\Status\Health;
 use ProCoders\ThemeRelease\Domain\Status\Offers;
-use ProCoders\ThemeRelease\Domain\Status\ThemeStatus;
-use ProCoders\ThemeRelease\Domain\Theme\InstallRecord;
-use ProCoders\ThemeRelease\Domain\Theme\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
+use ProCoders\ThemeRelease\Domain\Package\InstallRecord;
+use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\Themes;
+use ProCoders\ThemeRelease\Domain\Package\VersionRefusal;
+use ProCoders\ThemeRelease\Modules\Update\InstallFlow;
 
 /**
  * The admin-post.php handlers of the plugin screen: each one is guarded, changes one thing and
@@ -34,6 +47,12 @@ final class Actions
         private readonly Checker $checker,
         private readonly StatusLog $log,
         private readonly Environment $env,
+        private readonly Themes $themes,
+        private readonly InstallFlow $installs,
+        private readonly Tokens $tokens,
+        private readonly PendingStore $pending,
+        private readonly Plugins $plugins,
+        private readonly ItemStore $items,
     ) {
     }
 
@@ -52,10 +71,15 @@ final class Actions
             Module::deny(400);
         }
         Module::guard($action, $input);
-        $context = [];
-        foreach ($action->contextFields() as $field) {
-            $context[$field] = $input->text($field);
+        // A row action on a plugin also needs the plugin capabilities, and answers on Plugins. The type is the mapping's;
+        // a key no mapping holds (removed meanwhile) is judged by its form, so a plugin key never passes on theme rights.
+        $tab = $action->tab();
+        // Check now answers on Themes & Plugins, the only tab whose heading row has the button (Action::tab()).
+        if ($action->actsOnItem() && PackageType::Plugin === $this->mappings->typeOf($input->item())) {
+            Module::requirePluginCaps(false);
+            $tab = Tab::Plugins;
         }
+        $context = $action->carriesItem() ? [Action::ITEM_CONTEXT_KEY => $input->item()] : [];
         try {
             $code = $this->run($action, $input);
         } catch (ValidationError $error) {
@@ -63,9 +87,12 @@ final class Actions
             foreach ($action->keptFields() as $field) {
                 $keep[$field] = $input->text($field);
             }
-            Module::redirect(MessageCode::fromReason($error->reason), $action->tab(), $keep, $action->errorView());
+            if ('' !== $action->formMarker()) {
+                $keep['form'] = $action->formMarker();
+            }
+            Module::redirect(MessageCode::fromReason($error->reason), $tab, $keep, $action->errorView());
         }
-        Module::redirect($code, $action->tab(), $context);
+        Module::redirect($code, $tab, $context);
     }
 
     /** @throws ValidationError */
@@ -75,15 +102,24 @@ final class Actions
             Action::SaveSettings => $this->saveSettings($input),
             Action::SaveToken => $this->saveSecret(SecretKind::Token, $input->secret('token'), MessageCode::TokenSaved),
             Action::DeleteToken => $this->deleteSecret(SecretKind::Token, MessageCode::TokenDeleted),
-            Action::SaveWebhookSecret => $this->saveSecret(SecretKind::WebhookSecret, $input->secret('webhook_secret'), MessageCode::WebhookSecretSaved),
-            Action::DeleteWebhookSecret => $this->deleteGlobalWebhookSecret(),
+            Action::SaveWebhookSecret => $this->rekeyed(fn (): MessageCode => $this->saveSecret(SecretKind::WebhookSecret, $input->secret('webhook_secret'), MessageCode::WebhookSecretSaved)),
+            Action::DeleteWebhookSecret => $this->rekeyed(fn (): MessageCode => $this->deleteGlobalWebhookSecret()),
             Action::CheckNow => $this->checkNow(),
-            Action::AddMapping => $this->addMapping($input),
-            Action::RemoveMapping => $this->removeMapping($input->text('theme')),
-            Action::SeedTag => $this->seedTag($input->text('theme'), $input->text('tag')),
-            Action::Unfreeze => $this->unfreeze($input->text('theme')),
+            Action::AddMapping => $this->addItem(PackageType::Theme, $input),
+            Action::RemoveMapping => $this->removeMapping($input->item()),
+            Action::SeedTag => $this->seedTag($input->item(), $input->text('tag')),
+            Action::Unfreeze => $this->unfreeze($input->item()),
             Action::ConfirmHost => $this->confirmHost($input),
-            Action::GenerateThemeSecret => $this->generateThemeSecret($input->text('theme')),
+            Action::GenerateItemSecret => $this->rekeyed(fn (): MessageCode => $this->generateItemSecret($input->item())),
+            Action::SaveStrictVersion => $this->saveStrictVersion('1' === $input->text('strict_version')),
+            Action::AddPlugin => $this->addItem(PackageType::Plugin, $input),
+            Action::InstallPlugin => $this->installPlugin($input),
+            Action::SaveItemToken => $this->saveItemToken($input->item(), $input->secret('item_token')),
+            Action::DeleteItemToken => $this->deleteItemToken($input->item()),
+            Action::OfferAgain => $this->offerAgain($input->item()),
+            Action::CheckAgain => $this->checkAgain($input->item()),
+            Action::DeleteItemSecret => $this->rekeyed(fn (): MessageCode => $this->deleteItemSecret($input->item())),
+            Action::SaveItemBranches => $this->saveItemBranches($input->item(), $input),
             default => throw new \LogicException('Not an admin-post action: ' . $action->value),
         };
     }
@@ -101,6 +137,17 @@ final class Actions
         UpdateTransient::refresh();
 
         return MessageCode::SettingsSaved;
+    }
+
+    /**
+     * A webhook secret write that forgets the receive time of every repository whose verifying secret it changes
+     * (Health::rekey(), e2e notes review F1).
+     *
+     * @param \Closure(): MessageCode $change
+     */
+    private function rekeyed(\Closure $change): MessageCode
+    {
+        return Health::rekey($this->secrets, $this->state, $this->mappings->all(), $change);
     }
 
     /** @throws ValidationError */
@@ -127,7 +174,7 @@ final class Actions
         // Judged from what this round stored, so a missing branch (no exception) and an unconfirmed branch
         // (a failed compare, kept as a warning) count as failures too.
         $statuses = $this->offers->all();
-        $failed = count(ThemeStatus::failures($statuses));
+        $failed = count(ItemStatus::failures($statuses));
         if (0 === $failed) {
             return MessageCode::Checked;
         }
@@ -135,46 +182,186 @@ final class Actions
         return $failed < count($statuses) ? MessageCode::CheckPartial : MessageCode::CheckFailed;
     }
 
-    /** @throws ValidationError */
-    private function addMapping(Input $input): MessageCode
+    /**
+     * Add theme and Add plugin, one body (fable review 3 #5): store the mapping (a public repository is refused before
+     * anything is stored, audit N1; without a token the id is learnt at the next check), offer the item's secret, check
+     * the repository, then answer with one of three outcomes: a tag list to pick from, no tag of this channel, or no
+     * tag list yet. A plugin is adopted as installed (spec D6): no record until a tag is picked or installed.
+     *
+     * @throws ValidationError
+     */
+    private function addItem(PackageType $type, Input $input): MessageCode
     {
-        // A public repository is refused before anything is stored (audit N1); without a token the id is learnt at the next check.
-        $identify = $this->site->isOperational() ? [$this->checker, 'idForNewMapping'] : null;
-        $mapping = $this->mappings->add($input->text('theme'), $input->text('repo'), $input->text('branch'), $identify);
-        $this->log->add('mapping_added', $mapping->repo->full());
-        // New themes always get their own webhook secret (spec call 5), shown once on the next page. Not under the
-        // wp-config constant, not on an unconfirmed (cloned) site, and not with weak salts: the panel offers it then.
-        if (! $this->secrets->source(SecretKind::WebhookSecret)->isConstant() && ! $this->site->hostChanged()) {
-            try {
-                $this->issueThemeSecret($mapping->stylesheet, $mapping->repo->full());
-            } catch (ValidationError) {
-                // Weak salts: the mapping stays; the Webhook setup panel says why no secret can be stored.
-            }
+        $plugin = PackageType::Plugin === $type;
+        if ($plugin) {
+            Module::requireNetworkActivation();
         }
+        $identify = $this->site->isOperational() ? [$this->checker, 'idForNewMapping'] : null;
+        $branches = BranchSetup::fromInput($input);
+        $mapping = $plugin
+            ? $this->mappings->addPlugin($input->text('plugin'), $input->text('repo'), $branches, $identify)
+            : $this->mappings->add($input->text('theme'), $input->text('repo'), $branches, $identify);
+        // Themes keep 1.7.1's log rows (no detail).
+        $this->log->add('mapping_added', $mapping->repo->full(), '', 0, self::pluginDetail($mapping));
+        $this->offerItemSecret($mapping);
         if ($this->site->isOperational()) {
             $this->checker->checkRepo($mapping->repo, 'mapping_added');
         }
         // Only promise a pick when the row will have a tag list to pick from.
         $status = $this->offers->evaluate($mapping);
         if ([] !== $status->state->releases) {
-            return MessageCode::MappingAdded;
+            return $plugin ? MessageCode::PluginAdded : MessageCode::MappingAdded;
         }
-        // Checked fine (same rule as Check now) but nothing to pick: the repository has no tag of this channel yet.
-        $checkedFine = $this->site->isOperational() && $status->state->checkedAt > 0 && null === $status->problem();
+        if ($this->noChannelTag($status)) {
+            return $plugin ? MessageCode::PluginAddedNoChannelTag : MessageCode::MappingAddedNoChannelTag;
+        }
 
-        return $checkedFine ? MessageCode::MappingAddedNoChannelTag : MessageCode::MappingAddedNoTags;
+        return MessageCode::MappingAddedNoTags;
+    }
+
+    /**
+     * Checked fine (same rule as Check now) but nothing to pick: the repository has no tag of this channel yet. Its
+     * message names the tag format of each channel (item channel branches spec M3).
+     */
+    private function noChannelTag(ItemStatus $status): bool
+    {
+        // The row's Status rule (e2e fixes 2 #1, ItemStatus::noChannelTag()); a check stopped by the compare limit also
+        // found no tag to pick, and its row has its own text for that.
+        return $this->site->isOperational() && ($status->noChannelTag() || ($status->nothingConfirmed() && null === $status->problem()));
     }
 
     /** @throws ValidationError */
-    private function removeMapping(string $stylesheet): MessageCode
+    private function removeMapping(string $key): MessageCode
     {
-        $removed = $this->mappings->remove($stylesheet) ?? throw new ValidationError('mapping_gone');
-        $this->secrets->deleteThemeSecret($removed->stylesheet);
+        $removed = $this->removeItem($key) ?? throw new ValidationError('mapping_gone');
+
+        return PackageType::Plugin === $removed->type ? MessageCode::PluginRemoved : MessageCode::MappingRemoved;
+    }
+
+    /** A mapped plugin whose files WordPress deleted: its mapping and everything kept for it go (spec C12). */
+    public function pluginDeleted(string $basename): void
+    {
+        $this->removeItem($basename);
+    }
+
+    /** The one removal path (Remove and deleted_plugin): the mapping, everything kept for it, its repository's state. */
+    private function removeItem(string $key): ?Mapping
+    {
+        $removed = $this->mappings->remove($key);
+        if (null === $removed) {
+            return null;
+        }
+        $this->forgetItem($removed->key);
         $this->state->forgetRepo($removed->repo);
-        $this->log->add('mapping_removed', $removed->repo->full());
+        // Themes keep 1.7.1's log rows (no detail).
+        $this->log->add('mapping_removed', $removed->repo->full(), '', 0, self::pluginDetail($removed));
         UpdateTransient::refresh();
 
-        return MessageCode::MappingRemoved;
+        return $removed;
+    }
+
+    /**
+     * Everything the plugin keeps for an item besides its mapping (spec C12): webhook secret, own token, item meta
+     * (failed tag, verification), pending verification and its backup. Files and activation are never touched.
+     */
+    public function forgetItem(string $key): void
+    {
+        $this->secrets->deleteItemSecret($key);
+        $this->tokens->removeOwn($key);
+        $this->items->forget($key);
+        $pending = $this->pending->get($key);
+        $this->pending->remove($key);
+        $backup = is_array($pending) && is_string($pending['backup'] ?? null) ? $pending['backup'] : '';
+        // Only a folder of the plugin's own backup form is ever deleted (FileTree checks it).
+        FileTree::deleteBackup($backup);
+    }
+
+    /** @throws ValidationError */
+    private function installPlugin(Input $input): MessageCode
+    {
+        Module::requireNetworkActivation();
+        $repo = RepoName::fromInput($input->text('repo'));
+        $basename = $this->installs->installFromRepository($repo, BranchSetup::fromInput($input));
+        $mapping = $this->mappings->get($basename);
+        if (null !== $mapping) {
+            $this->offerItemSecret($mapping);
+        }
+        UpdateTransient::refresh();
+
+        return MessageCode::PluginInstalled;
+    }
+
+    /**
+     * The edit view's Save branches (item channel branches spec M2): stores both fields, then checks the repository
+     * again at once, as Add does, because the stored offer only holds for the branch it was found on.
+     *
+     * @throws ValidationError
+     */
+    private function saveItemBranches(string $key, Input $input): MessageCode
+    {
+        $mapping = $this->mappings->saveBranches($key, BranchSetup::fromInput($input));
+        $this->log->add('item_branches_saved', $mapping->repo->full(), '', 0, sprintf('%s staging:%s production:%s', $mapping->type->value, $mapping->branches->staging, $mapping->branches->production));
+        if ($this->site->isOperational()) {
+            $this->checker->checkRepo($mapping->repo, 'branches_saved');
+        }
+        UpdateTransient::refresh();
+
+        return MessageCode::ItemBranchesSaved;
+    }
+
+    /** @throws ValidationError */
+    private function saveItemToken(string $key, string $value): MessageCode
+    {
+        $mapping = $this->mappings->require($key);
+        if ($this->site->hostChanged()) {
+            throw new ValidationError('host_changed');
+        }
+        // Validated once, where it is stored (ItemTokens::save: the shared token's rule).
+        $this->tokens->saveOwn($mapping, $value);
+        $this->log->add('item_token_saved', $mapping->repo->full(), '', 0, $mapping->type->value);
+
+        return MessageCode::ItemTokenSaved;
+    }
+
+    /** @throws ValidationError */
+    private function deleteItemToken(string $key): MessageCode
+    {
+        $mapping = $this->mappings->require($key);
+        $this->tokens->removeOwn($mapping->key);
+        $this->log->add('item_token_deleted', $mapping->repo->full(), '', 0, $mapping->type->value);
+
+        return MessageCode::ItemTokenDeleted;
+    }
+
+    /** "Offer again" (spec R11): forgets the tag that was rolled back automatically, so it is offered again. */
+    private function offerAgain(string $key): MessageCode
+    {
+        $mapping = $this->mappings->require($key);
+        $this->items->clearFailed($mapping->key);
+        $this->items->clearVerification($mapping->key);
+        $this->log->add('offered_again', $mapping->repo->full(), '', 0, self::pluginDetail($mapping));
+        UpdateTransient::refresh();
+
+        return MessageCode::OfferedAgain;
+    }
+
+    /**
+     * "Check again" (R11): probes the site now and only marks the row; a fatal offers the manual rollback (the backup
+     * of the update request is gone).
+     *
+     * @throws ValidationError
+     */
+    private function checkAgain(string $key): MessageCode
+    {
+        $mapping = $this->mappings->require($key);
+        $state = $this->installs->checkAgain($mapping->key);
+        $this->log->add('checked_again', $mapping->repo->full(), null === $mapping->record ? '' : $mapping->record->tag, 0, $state);
+
+        return match ($state) {
+            'pass' => MessageCode::CheckedAgainOk,
+            'fatal' => MessageCode::CheckedAgainFatal,
+            default => MessageCode::CheckedAgainUnknown,
+        };
     }
 
     /**
@@ -183,28 +370,49 @@ final class Actions
      *
      * @throws ValidationError
      */
-    private function seedTag(string $stylesheet, string $tag): MessageCode
+    private function seedTag(string $key, string $tag): MessageCode
     {
-        $mapping = $this->mappings->require($stylesheet);
+        $mapping = $this->mappings->require($key);
         if (null !== $mapping->record) {
             throw new ValidationError('tag_already_recorded');
         }
         $release = $this->offers->currentState($mapping)->release($tag) ?? throw new ValidationError('tag_not_in_channel');
-        $this->mappings->recordInstall($mapping->stylesheet, new InstallRecord($release->tag, $release->sha, $this->env->now()), $mapping->frozen);
+        // The same comparison as an install (strict version check spec C7), against the installed Version header.
+        $version = PackageType::Plugin === $mapping->type ? $this->plugins->version($mapping->key) : $this->themes->version($mapping->key);
+        $mismatch = ! SemVer::matchesTag($release->tag, $version);
+        $this->mappings->recordInstall($mapping->key, new InstallRecord($release->tag, $release->sha, $this->env->now(), $mismatch), $mapping->frozen);
+        if ($mismatch) {
+            $this->log->add('version_mismatch', $mapping->repo->full(), $release->tag, 0, VersionRefusal::detail($mapping->type, $version));
+        }
         // The offer over the new record needs GitHub's word that the newer tag comes after it (audit N2).
-        $this->checker->confirmAncestry($mapping->stylesheet);
+        $this->checker->confirmAncestry($mapping->key);
         UpdateTransient::refresh();
 
         return MessageCode::TagSeeded;
     }
 
-    /** @throws ValidationError */
-    private function unfreeze(string $stylesheet): MessageCode
+    /**
+     * The strict version check (spec C1). Turning it off forgets every refusal, so refused tags are offered again
+     * at once (C5); either way the update notices are rebuilt now.
+     */
+    private function saveStrictVersion(bool $on): MessageCode
     {
-        $mapping = $this->mappings->require($stylesheet);
-        $this->mappings->setFrozen($mapping->stylesheet, false);
-        $this->log->add('unfrozen', $mapping->repo->full());
-        $this->checker->confirmAncestry($mapping->stylesheet);
+        $this->site->saveStrictVersion($on);
+        if (! $on) {
+            $this->mappings->clearRefusals();
+        }
+        UpdateTransient::refresh();
+
+        return $on ? MessageCode::StrictVersionOn : MessageCode::StrictVersionOff;
+    }
+
+    /** @throws ValidationError */
+    private function unfreeze(string $key): MessageCode
+    {
+        $mapping = $this->mappings->require($key);
+        $this->mappings->setFrozen($mapping->key, false);
+        $this->log->add('unfrozen', $mapping->repo->full(), '', 0, self::pluginDetail($mapping));
+        $this->checker->confirmAncestry($mapping->key);
         UpdateTransient::refresh();
 
         return MessageCode::Unfrozen;
@@ -230,27 +438,66 @@ final class Actions
 
     /**
      * Generate secret / Generate new secret / Generate own secret (per-theme secret spec calls 1, 5, 9): everything
-     * is checked again at submit; only this theme's secret changes.
+     * is checked again at submit; only this item's secret changes.
      *
      * @throws ValidationError
      */
-    private function generateThemeSecret(string $stylesheet): MessageCode
+    private function generateItemSecret(string $key): MessageCode
     {
-        $mapping = $this->mappings->require($stylesheet);
+        $mapping = $this->mappings->require($key);
         if ($this->site->hostChanged()) {
             throw new ValidationError('host_changed');
         }
-        $this->issueThemeSecret($mapping->stylesheet, $mapping->repo->full());
+        $this->issueItemSecret($mapping);
 
-        return MessageCode::ThemeSecretGenerated;
+        return MessageCode::ItemSecretGenerated;
+    }
+
+    /**
+     * Deletes the item's own webhook secret (e2e fixes #1): its deliveries then verify with the shared secret, or are
+     * refused when there is none. Its own secret is read back as gone.
+     *
+     * @throws ValidationError
+     */
+    private function deleteItemSecret(string $key): MessageCode
+    {
+        $mapping = $this->mappings->require($key);
+        $this->secrets->deleteItemSecret($mapping->key);
+        $this->log->add('webhook_secret_deleted', $mapping->repo->full(), '', 0, self::pluginDetail($mapping));
+
+        return MessageCode::ItemSecretDeleted;
+    }
+
+    /**
+     * A new mapping (theme or plugin, added or installed) always gets its own webhook secret (spec call 5), shown once
+     * on the next page. Not under the wp-config constant, not on an unconfirmed (cloned) site, and not with weak salts:
+     * the Webhook setup panel offers it then, and says why.
+     */
+    private function offerItemSecret(Mapping $mapping): void
+    {
+        if ($this->secrets->source(SecretKind::WebhookSecret)->isConstant() || $this->site->hostChanged()) {
+            return;
+        }
+        try {
+            $this->issueItemSecret($mapping);
+        } catch (ValidationError) {
+            // Weak salts: the mapping stays.
+        }
     }
 
     /** @throws ValidationError */
-    private function issueThemeSecret(string $stylesheet, string $repo): void
+    private function issueItemSecret(Mapping $mapping): void
     {
-        $secret = $this->secrets->generateThemeSecret($stylesheet, $repo);
-        $this->secrets->holdForDisplay(get_current_user_id(), $stylesheet, $repo, $secret);
-        $this->log->add('webhook_secret_generated', $repo);
+        $repo = $mapping->repo->full();
+        $secret = $this->secrets->generateItemSecret($mapping->key, $repo);
+        $this->secrets->holdForDisplay(get_current_user_id(), $mapping->key, $repo, $secret);
+        $this->log->add('webhook_secret_generated', $repo, '', 0, self::pluginDetail($mapping));
+    }
+
+    /** The log detail that says a row is about a plugin (fable review 3 #9); themes keep 1.7.1's rows (no detail). */
+    private static function pluginDetail(Mapping $mapping): string
+    {
+        return PackageType::Plugin === $mapping->type ? PackageType::Plugin->value : '';
     }
 
     /**
@@ -260,21 +507,11 @@ final class Actions
      */
     private function deleteGlobalWebhookSecret(): MessageCode
     {
-        if ($this->globalSecretInUse()) {
+        if ($this->secrets->globalSecretInUse($this->mappings->repoNames())) {
             throw new ValidationError('webhook_secret_in_use');
         }
 
         return $this->deleteSecret(SecretKind::WebhookSecret, MessageCode::WebhookSecretDeleted);
-    }
-
-    private function globalSecretInUse(): bool
-    {
-        $themes = [];
-        foreach ($this->mappings->all() as $mapping) {
-            $themes[$mapping->stylesheet] = $mapping->repo->full();
-        }
-
-        return $this->secrets->globalSecretInUse($themes);
     }
 
     /** @throws ValidationError */

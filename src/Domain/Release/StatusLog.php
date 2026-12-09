@@ -9,7 +9,8 @@ use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 
 /**
- * The last events, for the admin screen. Only event code, repo, tag, HTTP status and time.
+ * The last events, for the admin screen. Only event code, repo, tag, HTTP status, time and a short detail
+ * (e.g. "style.css 1.5.6"; stored only when there is one, so older rows read it as empty).
  */
 final class StatusLog
 {
@@ -19,20 +20,28 @@ final class StatusLog
     {
     }
 
-    public function add(string $event, string $repo = '', string $tag = '', int $httpStatus = 0): void
+    public const int DETAIL_MAX = 128;
+
+    public function add(string $event, string $repo = '', string $tag = '', int $httpStatus = 0, string $detail = ''): void
     {
-        $entries = $this->entries();
-        array_unshift($entries, [
+        // Stored rows carry "detail" only when they have one (older rows stay byte-identical).
+        $entries = array_map(static fn (array $entry): array => '' === $entry['detail'] ? array_diff_key($entry, ['detail' => true]) : $entry, $this->entries());
+        $row = [
             'time' => $this->env->now(),
             'event' => self::clean($event, 64),
             'repo' => self::clean($repo, 201),
             'tag' => self::clean($tag, 128),
             'http' => $httpStatus,
-        ]);
+        ];
+        $detail = self::cleanDetail($detail);
+        if ('' !== $detail) {
+            $row['detail'] = $detail;
+        }
+        array_unshift($entries, $row);
         $this->storage->set(Keys::LOG, array_slice($entries, 0, self::CAP), false);
     }
 
-    /** @return list<array{time: int, event: string, repo: string, tag: string, http: int}> Newest first. */
+    /** @return list<array{time: int, event: string, repo: string, tag: string, http: int, detail: string}> Newest first. */
     public function entries(): array
     {
         $entries = [];
@@ -44,11 +53,18 @@ final class StatusLog
                     'repo' => is_string($row['repo'] ?? null) ? $row['repo'] : '',
                     'tag' => is_string($row['tag'] ?? null) ? $row['tag'] : '',
                     'http' => is_int($row['http'] ?? null) ? $row['http'] : 0,
+                    'detail' => is_string($row['detail'] ?? null) ? $row['detail'] : '',
                 ];
             }
         }
 
         return $entries;
+    }
+
+    /** Letters, digits, spaces and `._/+:-`, at most DETAIL_MAX characters, trimmed. */
+    private static function cleanDetail(string $value): string
+    {
+        return trim(substr((string) preg_replace('/[^A-Za-z0-9 _.\/+:-]/', '', $value), 0, self::DETAIL_MAX));
     }
 
     private static function clean(string $value, int $max): string

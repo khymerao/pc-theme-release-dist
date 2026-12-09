@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Modules\Update;
 
 use ProCoders\ThemeRelease\Core\Support\Keys;
+use ProCoders\ThemeRelease\Core\Support\PackageType;
 
 /**
- * Core's Theme_Upgrader with its standard skin (so output, maintenance mode and the temp-backup restore
+ * Core's Theme_Upgrader and Plugin_Upgrader with their standard skins (so output, maintenance mode and the temp-backup restore
  * are exactly what Dashboard → Updates does), core's option-based upgrader lock (theme upgrades take
  * none themselves, WP 6.4 class-wp-upgrader.php:1007) and WP_Filesystem.
  */
@@ -15,17 +16,39 @@ final class WpCoreUpgrader implements CoreUpgrader
 {
     private const int LOCK_TIMEOUT = 600;
 
-    public function upgrade(string $stylesheet, string $title): bool|\WP_Error
+    public function upgrade(string $key, PackageType $type, string $title): bool|\WP_Error
     {
         require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
         require_once ABSPATH . 'wp-admin/includes/file.php';
+        if (PackageType::Plugin === $type) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            $upgrader = new \Plugin_Upgrader(new \Bulk_Plugin_Upgrader_Skin(['title' => $title]));
+            $results = $upgrader->bulk_upgrade([$key]);
+            $result = is_array($results) ? ($results[$key] ?? false) : $results;
+
+            return $result instanceof \WP_Error ? $result : (is_array($result) || true === $result);
+        }
         require_once ABSPATH . 'wp-admin/includes/theme.php';
+        $stylesheet = $key;
 
         $skin = new \Theme_Upgrader_Skin([
             'theme' => $stylesheet,
             'title' => $title,
         ]);
         $result = (new \Theme_Upgrader($skin))->upgrade($stylesheet);
+
+        return $result instanceof \WP_Error ? $result : true === $result;
+    }
+
+    public function installPlugin(string $package, string $title): bool|\WP_Error
+    {
+        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        // Runs in admin-post.php, which redirects back to the Plugins tab with the outcome: a printing skin sends the
+        // headers first (it also flushes every output buffer) and leaves the user on core's bare "Plugin installed"
+        // page (found by 6n-plugins). The automatic skin prints nothing and asks for no credentials form.
+        $result = (new \Plugin_Upgrader(new \Automatic_Upgrader_Skin()))->install($package);
 
         return $result instanceof \WP_Error ? $result : true === $result;
     }
@@ -71,9 +94,48 @@ final class WpCoreUpgrader implements CoreUpgrader
         ];
     }
 
+    public function pluginHeaders(string $mainFile): array
+    {
+        $headers = get_file_data($mainFile, ['name' => 'Plugin Name', 'version' => 'Version']);
+
+        return [
+            'name' => (string) ($headers['name'] ?? ''),
+            'version' => (string) ($headers['version'] ?? ''),
+        ];
+    }
+
     public function move(string $from, string $to): bool
     {
         return true === self::fs()?->move($from, $to, true);
+    }
+
+    public function endMaintenance(mixed $upgrader, string $stylesheet): void
+    {
+        if (! $upgrader instanceof \Theme_Upgrader || true === $upgrader->bulk) {
+            return;
+        }
+        if (get_stylesheet() !== $stylesheet) {
+            return;
+        }
+        $upgrader->maintenance_mode(false);
+    }
+
+    public function deleteWorkingDir(string $remoteSource): void
+    {
+        $fs = self::fs();
+        if (null === $fs) {
+            return;
+        }
+        // Core's own upgrade folder, in the filesystem's paths (FTP and SSH included), as unpack_package() builds it.
+        $upgrade = trailingslashit((string) $fs->wp_content_dir()) . 'upgrade/';
+        $dir = rtrim($remoteSource, '/\\');
+        $name = str_starts_with($dir, $upgrade) ? substr($dir, strlen($upgrade)) : '';
+        // Only a direct child of the upgrade folder (one of core's working directories), never the folder itself:
+        // no separator, and not a dots-only name such as "." or ".." (review 1, F2).
+        if ('' === $name || basename($name) !== $name || '' === trim($name, '.')) {
+            return;
+        }
+        $fs->delete($dir, true);
     }
 
     private static function loadUpgrader(): void

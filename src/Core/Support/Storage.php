@@ -23,6 +23,22 @@ final class Storage
     }
 
     /**
+     * The main site's option as an array: on a multisite subsite the plugin's data lives in the main site's options
+     * (plan R1), read with get_blog_option() and never written from there. Elsewhere it is getArray().
+     *
+     * @return array<string, mixed>
+     */
+    public function mainSiteArray(string $key): array
+    {
+        if (! is_multisite() || is_main_site()) {
+            return $this->getArray($key);
+        }
+        $value = get_blog_option(get_main_site_id(), $key, []);
+
+        return is_array($value) ? $value : [];
+    }
+
+    /**
      * Like getArray(), but read from the database, not from this request's cache (another request may
      * have written it meanwhile).
      *
@@ -36,6 +52,36 @@ final class Storage
         $value = get_option($key, []);
 
         return is_array($value) ? $value : [];
+    }
+
+    /**
+     * Sets one entry of a keyed array option (not autoloaded). Reads the option fresh first: another request may have
+     * written another entry meanwhile.
+     */
+    public function putEntry(string $key, string $entry, mixed $value): void
+    {
+        $stored = $this->freshArray($key);
+        $stored[$entry] = $value;
+        $this->set($key, $stored, false);
+    }
+
+    /**
+     * Removes one entry of a keyed array option (fresh read); deletes the option once it holds no entry. Nothing is
+     * written when the entry is not there.
+     */
+    public function removeEntry(string $key, string $entry): void
+    {
+        $stored = $this->freshArray($key);
+        if (! array_key_exists($entry, $stored)) {
+            return;
+        }
+        unset($stored[$entry]);
+        if ([] === $stored) {
+            $this->delete($key);
+
+            return;
+        }
+        $this->set($key, $stored, false);
     }
 
     /**
@@ -54,6 +100,9 @@ final class Storage
      */
     public function set(string $key, mixed $value, bool $autoload = false): void
     {
+        if (in_array($key, Keys::schemaOptions(), true) && Keys::SCHEMA_VERSION !== $this->get(Keys::SCHEMA)) {
+            $this->set(Keys::SCHEMA, Keys::SCHEMA_VERSION, false);
+        }
         // add_option() is the only way to set autoload=no on first write in WordPress 6.4.
         if (false === get_option($key, false)) {
             add_option($key, $value, '', $autoload);

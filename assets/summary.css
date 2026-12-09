@@ -1,0 +1,158 @@
+/* ProCoders Release: the summary block only (DESIGN.md, "Summary"). Core's .welcome-panel, compacted; brand tokens. */
+.pctr-summary {
+	--pctr-ink: #07080a;
+	--pctr-text: #f5f5f5;
+	--pctr-muted: #b9bbbd;
+	--pctr-accent: #4aa4ff;
+	--pctr-accent-hover: #6bb5ff;
+	overflow-wrap: anywhere;
+}
+
+.pctr-summary.welcome-panel {
+	margin-block: 16px 20px;
+	background-color: var(--pctr-ink);
+}
+
+.pctr-summary.welcome-panel .welcome-panel-content {
+	min-height: 0;
+}
+
+.pctr-summary.welcome-panel .welcome-panel-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 16px 48px;
+	padding: 20px 32px;
+	color: var(--pctr-text);
+}
+
+.pctr-summary.welcome-panel .pctr-summary-brand {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.pctr-summary.welcome-panel .pctr-summary-logo {
+	display: block;
+	flex: none;
+}
+
+.pctr-summary.welcome-panel .welcome-panel-header h2 {
+	font-size: 28px;
+	line-height: 1.2;
+	text-wrap: balance;
+}
+
+.pctr-summary.welcome-panel .pctr-summary-channel {
+	flex: 1 1 300px;
+	min-width: 0;
+}
+
+.pctr-summary.welcome-panel .welcome-panel-header h3 {
+	margin-block-end: 4px;
+	color: var(--pctr-muted);
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.pctr-summary.welcome-panel .welcome-panel-header p,
+.pctr-summary.welcome-panel .welcome-panel-column p {
+	margin: 0;
+	font-size: 14px;
+	line-height: 1.5;
+}
+
+.pctr-summary.welcome-panel .welcome-panel-header a {
+	color: var(--pctr-accent);
+	text-decoration: underline;
+}
+
+.pctr-summary.welcome-panel .welcome-panel-header a:hover,
+.pctr-summary.welcome-panel .welcome-panel-header a:focus {
+	color: var(--pctr-accent-hover);
+}
+
+/* The accent rule under the band, drawn by the full-width column container so it runs edge to edge (owner). */
+.pctr-summary.welcome-panel .welcome-panel-column-container {
+	gap: 24px 32px;
+	padding: 24px 32px;
+	border-block-start: 4px solid var(--pctr-accent);
+}
+
+.pctr-summary.welcome-panel .welcome-panel-column {
+	gap: 16px;
+}
+
+.pctr-summary.welcome-panel .welcome-panel-column h3 {
+	margin-block-end: 4px;
+	font-size: 16px;
+	font-weight: 600;
+}
+
+.pctr-summary.welcome-panel .pctr-summary-icon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 40px;
+	height: 40px;
+	border-radius: 4px;
+	background-color: var(--pctr-ink);
+	color: var(--pctr-accent);
+}
+
+/* Core shows one column track here and hides its own column icons; the squares follow. */
+@media screen and (max-width: 1180px) and (min-width: 783px) {
+	.pctr-summary.welcome-panel .pctr-summary-icon {
+		display: none;
+	}
+}
+
+@media screen and (max-width: 600px) {
+	.pctr-summary.welcome-panel .welcome-panel-header,
+	.pctr-summary.welcome-panel .welcome-panel-column-container {
+		padding: 16px 20px;
+	}
+}
+
+/* The page-level buttons, right of the band (owner): white outline, one brand-blue primary. */
+.pctr-summary.welcome-panel .pctr-summary-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-inline-start: auto;
+}
+
+.pctr-summary.welcome-panel .pctr-summary-actions form {
+	margin: 0;
+}
+
+.pctr-summary.welcome-panel .pctr-summary-actions .button {
+	border-color: var(--pctr-text);
+	background: none;
+	color: var(--pctr-text);
+	text-decoration: none;
+}
+
+.pctr-summary.welcome-panel .pctr-summary-actions .button:hover {
+	border-color: var(--pctr-accent-hover);
+	color: var(--pctr-accent-hover);
+}
+
+.pctr-summary.welcome-panel .pctr-summary-actions .button-primary,
+.pctr-summary.welcome-panel .pctr-summary-actions .button-primary:hover {
+	border-color: var(--pctr-accent);
+	background: var(--pctr-accent);
+	color: var(--pctr-ink);
+}
+
+.pctr-summary.welcome-panel .pctr-summary-actions .button:focus {
+	box-shadow: 0 0 0 2px var(--pctr-ink), 0 0 0 4px var(--pctr-accent);
+}
+
+@media screen and (max-width: 782px) {
+	.pctr-summary.welcome-panel .pctr-summary-actions {
+		margin-inline-start: 0;
+	}
+}

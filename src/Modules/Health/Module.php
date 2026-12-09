@@ -114,10 +114,10 @@ final class Module
     private static function label(string $test): string
     {
         return match ($test) {
-            'pc_theme_release_config' => __('ProCoders Theme Release configuration', 'pc-theme-release'),
-            'pc_theme_release_cron' => __('ProCoders Theme Release scheduled check', 'pc-theme-release'),
-            'pc_theme_release_webhook' => __('ProCoders Theme Release webhook deliveries', 'pc-theme-release'),
-            default => __('ProCoders Theme Release repositories', 'pc-theme-release'),
+            'pc_theme_release_config' => __('ProCoders Release configuration', 'pc-theme-release'),
+            'pc_theme_release_cron' => __('ProCoders Release scheduled check', 'pc-theme-release'),
+            'pc_theme_release_webhook' => __('ProCoders Release webhook deliveries', 'pc-theme-release'),
+            default => __('ProCoders Release repositories', 'pc-theme-release'),
         };
     }
 
@@ -135,7 +135,7 @@ final class Module
         return [
             'label' => self::label($test),
             'status' => HealthItem::worst($items),
-            'badge' => ['label' => __('Theme Release', 'pc-theme-release'), 'color' => 'blue'],
+            'badge' => ['label' => __('ProCoders Release', 'pc-theme-release'), 'color' => 'blue'],
             'description' => $description,
             'test' => $test,
         ];

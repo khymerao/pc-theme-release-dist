@@ -15,4 +15,6 @@ enum InstallMode
     case Rollback;
     /** Plugin-screen install of the newest channel tag over an out-of-channel tag: never freezes. */
     case Switch;
+    /** Plugin-screen install of a plugin from its repository (not installed yet): the newest channel tag, inactive. */
+    case Install;
 }
