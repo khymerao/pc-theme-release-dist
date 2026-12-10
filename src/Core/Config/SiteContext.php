@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Core\Config;
 
 use ProCoders\ThemeRelease\Core\Security\SecretKind;
+use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\Keys;
@@ -61,13 +62,13 @@ final class SiteContext
         return $this->hostChangedFor($this->settings());
     }
 
-    /** Channel chosen and in force, and a usable token: GitHub may be called. */
+    /** Channel chosen and in force, and a usable token or none at all (anonymous calls): GitHub may be called. */
     public function isOperational(): bool
     {
         // The source is read first: reading a legacy secret migrates it, whatever the channel.
         $source = $this->secrets->source(SecretKind::Token);
 
-        return null !== $this->channel() && $source->isUsable();
+        return null !== $this->channel() && ($source->isUsable() || SecretSource::None === $source);
     }
 
     /** A webhook secret exists anywhere (constant, global or a theme's own): the site means to receive deliveries. */

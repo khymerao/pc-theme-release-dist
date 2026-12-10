@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ProCoders\ThemeRelease\Core\GitHub;
 
+use ProCoders\ThemeRelease\Core\Security\SecretKind;
+use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Environment;
@@ -15,6 +17,8 @@ use ProCoders\ThemeRelease\Core\Support\Storage;
  * to https://api.github.com; a renamed repository's permanent redirect to api.github.com/repositories/{id}
  * is followed once with it, the zipball's redirect to codeload.github.com without it, and only for the
  * mapped repository and the requested commit (audit N7). Also keeps GitHub's rate-limit and token-expiry answers.
+ * Without any token (no shared token set, no own token for the item) the calls carry no Authorization header: GitHub
+ * then answers for public repositories only, at most 60 requests an hour per server address.
  */
 final class GitHubClient
 {
@@ -56,6 +60,27 @@ final class GitHubClient
         $client->tokenRef = TokenRef::SHARED === $ref->id ? null : $ref;
 
         return $client;
+    }
+
+    /** Whether this client's calls go without a token (public repositories only). */
+    public function isAnonymous(): bool
+    {
+        $ref = $this->tokenRef;
+        if (null !== $ref) {
+            return $ref->isAnonymous();
+        }
+
+        return SecretSource::None === $this->secrets->source(SecretKind::Token);
+    }
+
+    /** The id its rate-limit and expiry state is kept under: the token's, or the anonymous bucket. */
+    private function stateId(): string
+    {
+        if ($this->isAnonymous()) {
+            return TokenRef::ANONYMOUS;
+        }
+
+        return $this->tokenRef->id ?? TokenRef::SHARED;
     }
 
     /** The package URL core is given for one commit of a repository. */
@@ -378,7 +403,7 @@ final class GitHubClient
     }
 
     /**
-     * A request that carries the token: refused without one, and while GitHub's rate limit lasts.
+     * A request that carries the token (none for anonymous calls): refused while GitHub's rate limit lasts.
      *
      * @return array{status: int, headers: array<string, string>, body: string}
      *
@@ -386,20 +411,30 @@ final class GitHubClient
      */
     private function authenticatedGet(string $url, ?string $saveTo, int $timeout): array
     {
-        $response = $this->http->get($url, self::headers() + ['Authorization' => 'Bearer ' . $this->token()], $timeout, $saveTo, self::limit($saveTo));
+        $token = $this->token();
+        $headers = null === $token ? self::headers() : self::headers() + ['Authorization' => 'Bearer ' . $token];
+        $response = $this->http->get($url, $headers, $timeout, $saveTo, self::limit($saveTo));
         $this->remember($response);
 
         return self::sized($response, $saveTo);
     }
 
     /**
-     * The token of this client (the item's own, else the shared one); refused without one, and while its stored rate
-     * limit lasts. An own token that is missing is never replaced by the shared one (spec D5, D15).
+     * The token of this client (the item's own, else the shared one), or null for anonymous calls (no token is set at
+     * all); refused while its stored rate limit lasts. An own token that is missing is never replaced by the shared
+     * one, and a shared token that is set but unusable is never replaced by anonymous calls (spec D5, D15).
      *
      * @throws GitHubError
      */
-    private function token(): string
+    private function token(): ?string
     {
+        if ($this->isAnonymous()) {
+            if ($this->rateLimited()) {
+                throw new GitHubError(GitHubErrorKind::RateLimited, 0);
+            }
+
+            return null;
+        }
         $ref = $this->tokenRef;
         if (null !== $ref) {
             $token = $ref->value;
@@ -559,14 +594,14 @@ final class GitHubClient
      */
     private function stateInt(string $key): int
     {
-        return TokenRef::readState($this->storage, $this->tokenRef->id ?? TokenRef::SHARED, $key);
+        return TokenRef::readState($this->storage, $this->stateId(), $key);
     }
 
     /** One key changed on a fresh read of the state option, as Release\StateStore writes it (audit S10). */
     private function setStateInt(string $key, int $value): void
     {
-        $ref = $this->tokenRef;
-        if (null === $ref) {
+        $id = $this->stateId();
+        if (TokenRef::SHARED === $id) {
             $data = $this->storage->freshArray(Keys::STATE);
             $data[$key] = $value;
             $this->storage->set(Keys::STATE, $data, false);
@@ -574,9 +609,9 @@ final class GitHubClient
             return;
         }
         $data = $this->storage->freshArray(Keys::TOKEN_STATE);
-        $entry = is_array($data[$ref->id] ?? null) ? $data[$ref->id] : [];
+        $entry = is_array($data[$id] ?? null) ? $data[$id] : [];
         $entry[$key] = $value;
-        $data[$ref->id] = $entry;
+        $data[$id] = $entry;
         $this->storage->set(Keys::TOKEN_STATE, $data, false);
     }
 }

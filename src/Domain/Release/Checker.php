@@ -15,7 +15,6 @@ use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
-use ProCoders\ThemeRelease\Core\Support\ValidationError;
 use ProCoders\ThemeRelease\Domain\Package\Mapping;
 use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
 
@@ -30,6 +29,8 @@ final class Checker
     public const int CONTAINMENT_TTL = 3600;
     /** Uncached compare calls per repository and check, to bound API use (builder's call). */
     public const int COMPARE_BUDGET = 30;
+    /** The same limit for anonymous calls, which share 60 requests an hour per server address. */
+    public const int ANONYMOUS_COMPARE_BUDGET = 10;
 
     public function __construct(
         private readonly SiteContext $site,
@@ -103,28 +104,21 @@ final class Checker
     }
 
     /**
-     * The id of a repository about to be mapped (audit N1), or null when GitHub cannot tell now (the next
-     * check stores it, trust on first use).
-     *
-     * @throws ValidationError "repo_public" for a public repository.
+     * The id of a repository about to be mapped (audit N1), public or private, or null when GitHub cannot tell now
+     * (the next check stores it, trust on first use).
      */
     public function idForNewMapping(RepoName $repo, ?TokenRef $token = null): ?int
     {
         try {
-            $repository = (null === $token ? $this->github : $this->github->usingToken($token))->repository($repo);
+            return (null === $token ? $this->github : $this->github->usingToken($token))->repository($repo)->id;
         } catch (GitHubError) {
             return null;
         }
-        if (! $repository->private) {
-            throw new ValidationError(RepoState::REPO_PUBLIC);
-        }
-
-        return $repository->id;
     }
 
     /**
-     * Whether GitHub still has the mapped repository under its stored id, private (audit N1). Stores the id
-     * when none is stored yet (trust on first use, same public refusal). Null refusal: it is the mapped one.
+     * Whether GitHub still has the mapped repository under its stored id (audit N1), public or private. Stores the id
+     * when none is stored yet (trust on first use). Null refusal: it is the mapped one.
      *
      * @return array{0: string|null, 1: Repository|null} refusal code (RepoState::REPO_*, or NotFound's code), what GitHub said
      *
@@ -142,9 +136,6 @@ final class Checker
         }
         if (null !== $mapping->repoId && $repository->id !== $mapping->repoId) {
             return [RepoState::REPO_REPLACED, $repository];
-        }
-        if (! $repository->private) {
-            return [RepoState::REPO_PUBLIC, $repository];
         }
         if (null === $mapping->repoId) {
             $this->mappings->setRepoId($mapping->key, $repository->id);
@@ -249,8 +240,14 @@ final class Checker
                 $this->state->forgetDelivery($mapping->repo);
                 continue;
             }
-            // The delivery log is read with the token of the item that owns the webhook (spec C5).
-            (new DeliveryCheck($this->tokens->client($github, $mapping), $this->state, $this->env))->check($mapping->repo, $endpoint, $prefix);
+            // The delivery log is read with the token of the item that owns the webhook (spec C5); without a token
+            // GitHub shows no webhooks, so nothing is read and only the deliveries the site received count.
+            $client = $this->tokens->client($github, $mapping);
+            if ($client->isAnonymous()) {
+                $this->state->forgetDelivery($mapping->repo);
+                continue;
+            }
+            (new DeliveryCheck($client, $this->state, $this->env))->check($mapping->repo, $endpoint, $prefix);
         }
     }
 
@@ -357,7 +354,7 @@ final class Checker
 
         $releases = [];
         $unknownAboveBest = false;
-        $budget = self::COMPARE_BUDGET;
+        $budget = $client->isAnonymous() ? self::ANONYMOUS_COMPARE_BUDGET : self::COMPARE_BUDGET;
         foreach ($candidates as $tag) {
             if (count($releases) >= self::LIST_SIZE) {
                 break;

@@ -303,7 +303,7 @@ final readonly class ItemStatus
     {
         if (RepoState::REPO_PUBLIC === $code) {
             /* translators: %s: owner/repo. */
-            return sprintf(__('Error: repository %s is public. Only private repositories are accepted, so nothing is offered or installed.', 'pc-theme-release'), $repo);
+            return sprintf(__('Error: repository %s was refused as public by an earlier version. It is checked again at the next check.', 'pc-theme-release'), $repo);
         }
         if (RepoState::REPO_REPLACED === $code) {
             /* translators: %s: owner/repo. */
@@ -321,7 +321,7 @@ final readonly class ItemStatus
         return match (GitHubErrorKind::tryFrom($code)) {
             GitHubErrorKind::Unauthorized => __('Error: the GitHub token expired or was revoked.', 'pc-theme-release'),
             /* translators: %s: owner/repo. */
-            GitHubErrorKind::NotFound => sprintf(__('Error: the token cannot see repository %s (check the token\'s repository access).', 'pc-theme-release'), $repo),
+            GitHubErrorKind::NotFound => sprintf(__('Error: GitHub does not show repository %s to this site: it does not exist, or it is private and the token cannot read it (without a token only public repositories can be read).', 'pc-theme-release'), $repo),
             GitHubErrorKind::RateLimited => __('Error: GitHub rate limit reached. The plugin waits until it resets.', 'pc-theme-release'),
             GitHubErrorKind::Forbidden => __('Error: GitHub refused the request (403). Check the token permissions.', 'pc-theme-release'),
             GitHubErrorKind::Server => __('Error: GitHub answered with a server error. It is retried at the next check.', 'pc-theme-release'),
@@ -339,7 +339,7 @@ final readonly class ItemStatus
             RepoState::TAGS_TRUNCATED => __('Warning: more than 1000 tags; only the first 1000 GitHub returns are read. Delete old tags.', 'pc-theme-release'),
             RepoState::CONTAINMENT_UNKNOWN => __('Warning: GitHub could not confirm the branch of the newest tag. Nothing is offered until the next check.', 'pc-theme-release'),
             RepoState::OLDER_UNCONFIRMED => __('Warning: some older tags could not be confirmed; they are not listed until the next check.', 'pc-theme-release'),
-            RepoState::COMPARE_BUDGET_EXHAUSTED => __('Warning: more than 30 of the newest channel tags are not in the channel branch, so older tags were not checked. Delete or move the stray tags.', 'pc-theme-release'),
+            RepoState::COMPARE_BUDGET_EXHAUSTED => __('Warning: more than 30 of the newest channel tags (10 without a GitHub token) are not in the channel branch, so older tags were not checked. Delete or move the stray tags.', 'pc-theme-release'),
             default => __('Warning.', 'pc-theme-release'),
         };
     }

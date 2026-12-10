@@ -32,7 +32,9 @@ final class Tokens
     public function ref(Mapping $mapping): TokenRef
     {
         if (! $this->items->ownToken($mapping->key)) {
-            return TokenRef::shared();
+            // No shared token at all: public repositories are read anonymously. A shared token that is set but
+            // unusable (invalid constant, undecryptable) stays an error, never a silent anonymous fallback.
+            return SecretSource::None === $this->secrets->source(SecretKind::Token) ? TokenRef::anonymous() : TokenRef::shared();
         }
 
         return TokenRef::own($mapping->key, $this->tokens->value($mapping->key, $mapping->repo->full(), $this->site->currentHost()));
@@ -46,7 +48,8 @@ final class Tokens
 
     /**
      * Whether a check of this item may call GitHub: a channel is in force, and the item has its own token flag (a
-     * missing own token is then reported in its row) or the shared token is usable (plan R8).
+     * missing own token is then reported in its row), the shared token is usable (plan R8), or no shared token is set
+     * (anonymous calls, public repositories only).
      */
     public function operational(Mapping $mapping): bool
     {
@@ -54,7 +57,9 @@ final class Tokens
             return false;
         }
 
-        return $this->items->ownToken($mapping->key) || $this->secrets->source(SecretKind::Token)->isUsable();
+        $source = $this->secrets->source(SecretKind::Token);
+
+        return $this->items->ownToken($mapping->key) || $source->isUsable() || SecretSource::None === $source;
     }
 
     /** The own token is flagged but has no usable value here (D15: "own token required, enter it again"). */

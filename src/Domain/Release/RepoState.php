@@ -18,7 +18,11 @@ final readonly class RepoState
     public const string COMPARE_BUDGET_EXHAUSTED = 'compare_budget_exhausted';
     /** Error code of a check whose channel branch does not exist on GitHub. */
     public const string BRANCH_MISSING = 'branch_missing';
-    /** Error codes of a repository that is not the one mapped (audit N1): nothing is offered or installed. */
+    /**
+     * Error codes of a repository that is not the one mapped (audit N1): nothing is offered or installed. REPO_PUBLIC
+     * is no longer stored (public repositories are accepted since 1.7.3); a state saved by 1.7.2 or earlier may still
+     * hold it until the next check.
+     */
     public const string REPO_PUBLIC = 'repo_public';
     public const string REPO_REPLACED = 'repo_replaced';
     /** Ancestry statuses that let a newer tag be offered over the installed commit (audit N2). */

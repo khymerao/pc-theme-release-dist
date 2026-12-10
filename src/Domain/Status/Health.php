@@ -10,6 +10,7 @@ use ProCoders\ThemeRelease\Core\Security\SecretKind;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Security\SecretVault;
+use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
@@ -104,7 +105,7 @@ final class Health
             $items[] = new HealthItem(HealthItem::RECOMMENDED, 'token_not_fine_grained', __('The GitHub token is not a fine-grained personal access token (github_pat_…). It keeps working, but replace it with a fine-grained token that can read only the theme repositories.', 'pc-theme-release'));
         }
         // The expiry belongs to the stored token: without a token (deleted, or dropped by the host confirm) only
-        // "No GitHub token is set." is said (e2e fixes #7).
+        // "No GitHub token is set: …" is said (e2e fixes #7).
         $expires = null === $this->secrets->token() ? 0 : $this->state->int(Keys::TOKEN_EXPIRES_AT);
         if ($expires > 0 && $expires - $this->env->now() <= self::TOKEN_WARN_SECONDS) {
             /* translators: %s: expiry date. */
@@ -119,7 +120,8 @@ final class Health
         if (! $this->vault->saltsAreStrong()) {
             $items[] = new HealthItem(HealthItem::RECOMMENDED, 'weak_salts', __('AUTH_KEY / SECURE_AUTH_KEY in wp-config.php are missing or weak, so secrets cannot be stored encrypted. Use the wp-config constants.', 'pc-theme-release'));
         }
-        $limited = $this->state->int(Keys::RATE_LIMITED_UNTIL);
+        // The shared token's limit, or the anonymous one (no token: 60 requests an hour per server address).
+        $limited = max($this->state->int(Keys::RATE_LIMITED_UNTIL), $this->state->tokenInt(TokenRef::ANONYMOUS, Keys::RATE_LIMITED_UNTIL));
         if ($limited > $this->env->now()) {
             /* translators: %s: time. */
             $items[] = new HealthItem(HealthItem::RECOMMENDED, 'rate_limited', sprintf(__('GitHub rate limit reached; next request after %s.', 'pc-theme-release'), Environment::date('H:i', $limited)));
@@ -599,7 +601,7 @@ final class Health
     private function tokenItem(): HealthItem
     {
         return match ($this->secrets->source(SecretKind::Token)) {
-            SecretSource::None => new HealthItem(HealthItem::CRITICAL, 'token_missing', __('No GitHub token is set.', 'pc-theme-release')),
+            SecretSource::None => new HealthItem(HealthItem::GOOD, 'token_none', __('No GitHub token is set: only public repositories are read, at most 60 GitHub requests an hour from this server. Set a token for private repositories.', 'pc-theme-release')),
             SecretSource::InvalidConstant => new HealthItem(HealthItem::CRITICAL, 'token_constant_invalid', __('PC_THEME_RELEASE_GITHUB_TOKEN in wp-config.php is not a valid token (20–255 letters, digits, "_"). Nothing is checked until it is fixed.', 'pc-theme-release')),
             SecretSource::Undecryptable => new HealthItem(HealthItem::CRITICAL, 'token_undecryptable', __('The stored GitHub token cannot be decrypted (the salts in wp-config.php changed). Enter it again.', 'pc-theme-release')),
             default => new HealthItem(HealthItem::GOOD, 'token_ok', __('A GitHub token is set.', 'pc-theme-release')),

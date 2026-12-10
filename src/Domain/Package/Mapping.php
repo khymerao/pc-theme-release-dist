@@ -10,7 +10,7 @@ use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 
 /**
- * One installed theme or plugin ↔ one private repository, with the plugin's record of what is installed, the
+ * One installed theme or plugin ↔ one GitHub repository (private, or public), with the plugin's record of what is installed, the
  * repository's GitHub id (audit N1: the repository is the one with this id, not whatever has the name now) and the
  * tag the strict version check refused last. The key is the theme's stylesheet or the plugin's basename (PackageType).
  */

@@ -77,7 +77,7 @@ final class PluginsTab
      */
     private static function renderAddIntro(): void
     {
-        echo '<p>' . esc_html__('Two ways to manage a custom plugin whose code is in a private GitHub repository:', 'pc-theme-release') . '</p><ul class="ul-disc">'
+        echo '<p>' . esc_html__('Two ways to manage a custom plugin whose code is in a GitHub repository (private, or public):', 'pc-theme-release') . '</p><ul class="ul-disc">'
             . '<li><strong>' . esc_html__('Installed custom plugin', 'pc-theme-release') . '</strong> — ' . esc_html__('the plugin is already on this site. Only the link to its repository is saved; nothing is downloaded now. Its updates then come from the repository\'s tags.', 'pc-theme-release') . '</li>'
             . '<li><strong>' . esc_html__('Install from repository', 'pc-theme-release') . '</strong> — ' . esc_html__('the plugin is not on this site yet. The newest tag of this site\'s channel is downloaded and installed into a folder named after the repository, and left inactive; it is managed from then on.', 'pc-theme-release') . '</li>'
             . '</ul>'

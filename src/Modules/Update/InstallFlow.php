@@ -49,7 +49,7 @@ final class InstallFlow
     }
 
     /**
-     * Installs a plugin from its private repository (spec D6, C9): the newest channel tag, into a folder named after
+     * Installs a plugin from its repository (spec D6, C9): the newest channel tag, into a folder named after
      * the lower-cased repository, left inactive. The mapping (with its record) is created only after core's install
      * succeeded. Everything is checked before any download, inside the lock (so a double submit installs once).
      *

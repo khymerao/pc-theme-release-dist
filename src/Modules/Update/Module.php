@@ -510,7 +510,7 @@ final class Module
             $info->sections = [
                 'description' => '<p>' . esc_html(sprintf(
                     /* translators: %s: owner/repo */
-                    __('Managed by ProCoders Release from the private repository %s (manual updates only).', 'pc-theme-release'),
+                    __('Managed by ProCoders Release from the repository %s (manual updates only).', 'pc-theme-release'),
                     $repo
                 )) . '</p>',
                 'changelog' => '<p>' . esc_html(implode(', ', array_map(static fn (ChannelRelease $release): string => $release->tag, $status->state->releases))) . '</p>',

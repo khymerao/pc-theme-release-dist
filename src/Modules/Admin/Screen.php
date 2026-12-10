@@ -158,7 +158,7 @@ final class Screen
 
     /** Health codes shown in the Site channel and GitHub token areas of the summary; the rest of config() and cron() go to Health. */
     private const array CHANNEL_CODES = ['channel_missing', 'channel_constant_invalid', 'host_changed'];
-    private const array TOKEN_CODES = ['token_missing', 'token_constant_invalid', 'token_undecryptable', 'token_not_fine_grained', 'token_expiring', 'rate_limited'];
+    private const array TOKEN_CODES = ['token_constant_invalid', 'token_undecryptable', 'token_not_fine_grained', 'token_expiring', 'rate_limited'];
     private const array SECRET_CODES = ['webhook_secret_constant_invalid', 'webhook_secret_missing'];
 
     /**
@@ -255,8 +255,13 @@ final class Screen
     /** @param list<HealthItem> $problems */
     private function renderTokenArea(array $problems): void
     {
+        $source = $this->secrets->source(SecretKind::Token);
         /* translators: %s: the state of the shared token, e.g. "Set · ends with …abcd" or "Not set." */
-        $lines = array_merge([esc_html(sprintf(__('Shared token: %s', 'pc-theme-release'), $this->secretState(SecretKind::Token, $this->secrets->source(SecretKind::Token))))], self::problemLines($problems));
+        $lines = [esc_html(sprintf(__('Shared token: %s', 'pc-theme-release'), $this->secretState(SecretKind::Token, $source)))];
+        if (SecretSource::None === $source) {
+            $lines[] = esc_html__('Public repositories only. Set a token for private repositories.', 'pc-theme-release');
+        }
+        $lines = array_merge($lines, self::problemLines($problems));
         $expiring = count(array_filter($this->healthItems(), static fn (HealthItem $item): bool => 'item_token_expiring' === $item->code));
         if ($expiring > 0) {
             /* translators: %d: number of item tokens. */

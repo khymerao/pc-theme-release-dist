@@ -1,13 +1,13 @@
 # ProCoders Theme Release
 
-Themes and plugins from private GitHub repos as normal WordPress updates. WordPress 6.4+, PHP 8.3+.
+Themes and plugins from private or public GitHub repos as normal WordPress updates. WordPress 6.4+, PHP 8.3+.
 
 ## Setup
 
 *ProCoders Release* (top-level admin menu; in Network Admin on a multisite network, for super admins). The old *Appearance -> Theme Release* address redirects there:
 
 1. **Channel & GitHub** -> Channel: *Staging* or *Production*.
-2. **Channel & GitHub** -> GitHub token. GitHub: *Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens ->
+2. **Channel & GitHub** -> GitHub token (for private repositories; public ones work without it, see below). GitHub: *Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens ->
    Generate new token*. Only fine-grained tokens (`github_pat_…`) are accepted. One token per site.
    - **Resource owner**: the organisation (or user) that owns the theme repositories. An organisation must allow
      fine-grained tokens; if it requires approval, an organisation owner approves the token (*Organisation settings ->
@@ -18,7 +18,7 @@ Themes and plugins from private GitHub repos as normal WordPress updates. WordPr
    - **Account permissions**: none.
    - The **token owner** must be an admin of the repository for **Webhooks: Read-only** to read its webhooks.
 3. **Themes & Plugins** -> **Add theme** (`owner/repo` or the GitHub URL), then **Record installed tag**.
-   Public repositories are refused. Each theme gets its **own webhook secret**; the page after **Add theme** shows it
+   Private and public repositories are accepted. Each theme gets its **own webhook secret**; the page after **Add theme** shows it
    once in the theme's **Webhook setup** panel.
 4. The webhook of each theme repository: **Webhook setup…** (link under the repository on **Themes & Plugins**, shown while no
    webhook of this site is known or the theme has no secret of its own). The panel is four numbered steps:
@@ -49,6 +49,18 @@ secrets and their buttons are not used then.
 verified with the shared secret (its panel says *Shared secret*). **Generate own secret…** gives it its own; edit the
 webhook on GitHub and paste it, after which the shared secret no longer works for that theme. The shared secret stays
 on the **Channel & GitHub** tab (replace or generate a new one) and can be deleted once no theme uses it.
+
+## Public repositories
+
+Public repositories work with or without a token. **Without any token** (no shared token, no own token for the item)
+the plugin calls GitHub anonymously: GitHub then shows public repositories only, and allows 60 requests an hour per
+server address (a check of one repository takes a few; set a token if the site has many items or checks often).
+A private repository checked without a token shows "GitHub does not show repository …". Webhooks still work (the
+secret is the plugin's own), but without a token the plugin cannot read the repository's webhook list, so the
+Webhook delivery area counts only the deliveries the site received. A set token that cannot be used (invalid
+wp-config constant, cannot be decrypted, an item's own token missing) is still an error, never replaced by anonymous
+calls. The repository's GitHub id is still pinned when it is added: a repository deleted and created again under the
+same name is refused.
 
 ## Tags
 

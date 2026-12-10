@@ -2,8 +2,8 @@
 
 /**
  * Plugin Name:       ProCoders Theme Release
- * Description:       Offers channel tags of private GitHub theme and plugin repositories as standard WordPress updates (staging or production), with webhook, rollback and freeze.
- * Version:           1.7.2
+ * Description:       Offers channel tags of private or public GitHub theme and plugin repositories as standard WordPress updates (staging or production), with webhook, rollback and freeze.
+ * Version:           1.7.3
  * Requires at least: 6.4
  * Requires PHP:      8.3
  * Author:            ProCoders

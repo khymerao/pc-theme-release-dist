@@ -15,6 +15,8 @@ use ProCoders\ThemeRelease\Core\Support\Storage;
 final readonly class TokenRef
 {
     public const string SHARED = 'shared';
+    /** No token at all: anonymous calls, which read public repositories only (60 an hour per server address). */
+    public const string ANONYMOUS = 'anonymous';
 
     private function __construct(public string $id, public bool $own, public ?string $value)
     {
@@ -23,6 +25,17 @@ final readonly class TokenRef
     public static function shared(): self
     {
         return new self(self::SHARED, false, null);
+    }
+
+    /** No shared token is set and the item has no own token: its calls go to GitHub without a token. */
+    public static function anonymous(): self
+    {
+        return new self(self::ANONYMOUS, false, null);
+    }
+
+    public function isAnonymous(): bool
+    {
+        return self::ANONYMOUS === $this->id;
     }
 
     public static function own(string $itemKey, ?string $value): self

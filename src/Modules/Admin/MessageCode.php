@@ -38,7 +38,6 @@ enum MessageCode: string
     case ThemeNotInstalled = 'theme_not_installed';
     case ThemeAlreadyMapped = 'theme_already_mapped';
     case RepoAlreadyMapped = 'repo_already_mapped';
-    case RepoPublic = 'repo_public';
     case TagNotInChannel = 'tag_not_in_channel';
     case TagAlreadyRecorded = 'tag_already_recorded';
     case MappingGone = 'mapping_gone';
@@ -135,7 +134,6 @@ enum MessageCode: string
             self::ThemeNotInstalled => __('Error: choose an installed theme.', 'pc-theme-release'),
             self::ThemeAlreadyMapped => __('Error: this theme is already managed.', 'pc-theme-release'),
             self::RepoAlreadyMapped => __('Error: this repository is already mapped to another theme or plugin.', 'pc-theme-release'),
-            self::RepoPublic => __('Error: the repository is public; only private repositories are accepted. Nothing was saved.', 'pc-theme-release'),
             self::TagNotInChannel => __('Error: that tag is not a tag of this site\'s channel. Run Check now and try again.', 'pc-theme-release'),
             self::TagAlreadyRecorded => __('Error: an installed tag is already recorded for this theme. Nothing was changed.', 'pc-theme-release'),
             self::MappingGone => __('Error: this theme is no longer managed.', 'pc-theme-release'),
