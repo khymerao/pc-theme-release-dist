@@ -241,16 +241,6 @@ final class Installer
         } catch (GitHubError $error) {
             wp_delete_file($file);
             $this->log->add('download_failed', $run['repo']->full(), $run['tag'], $error->httpStatus);
-            if (GitHubErrorKind::TooLarge === $error->kind) {
-                $megabytes = intdiv(GitHubClient::MAX_ZIP_BYTES, 1024 * 1024);
-
-                return new \WP_Error('pc_theme_release_too_large', PackageType::Plugin === $run['type']
-                    /* translators: %d: size limit in megabytes. */
-                    ? sprintf(__('The plugin package is larger than %d MB, so it was not installed.', 'pc-theme-release'), $megabytes)
-                    /* translators: %d: size limit in megabytes. */
-                    : sprintf(__('The theme package is larger than %d MB, so it was not installed.', 'pc-theme-release'), $megabytes));
-            }
-
             return self::downloadFailed($run['type']);
         }
         // The zip must be GitHub's archive of exactly this commit: its comment is the SHA (audit N7).

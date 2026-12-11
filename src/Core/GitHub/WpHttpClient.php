@@ -10,7 +10,7 @@ namespace ProCoders\ThemeRelease\Core\GitHub;
  */
 final class WpHttpClient implements HttpClient
 {
-    public function get(string $url, array $headers, int $timeout, ?string $saveTo, int $maxBytes): array
+    public function get(string $url, array $headers, int $timeout, ?string $saveTo, ?int $maxBytes): array
     {
         $args = [
             'method' => 'GET',
@@ -18,12 +18,14 @@ final class WpHttpClient implements HttpClient
             // Explicit, but other code can still switch it off through `http_request_args` or
             // `https_ssl_verify`: GitHub\TlsPolicy forces it back on for the GitHub hosts, filtered last (audit N9).
             'sslverify' => true,
-            'limit_response_size' => $maxBytes + 1,
             'redirection' => 0,
             'headers' => $headers,
             'user-agent' => 'pc-theme-release',
             'reject_unsafe_urls' => true,
         ];
+        if (null !== $maxBytes) {
+            $args['limit_response_size'] = $maxBytes + 1;
+        }
         if (null !== $saveTo) {
             $args['stream'] = true;
             $args['filename'] = $saveTo;

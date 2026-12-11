@@ -32,8 +32,6 @@ final class GitHubClient
     public const int MAX_TAG_PAGES = 10;
     /** Largest accepted API answer body, in bytes (at most 2 MiB, audit S11). */
     public const int MAX_API_BYTES = 2_097_152;
-    /** Largest accepted theme zip, in bytes (at most 50 MiB, audit S11). */
-    public const int MAX_ZIP_BYTES = 52_428_800;
     private const int API_TIMEOUT = 15;
     private const int DOWNLOAD_TIMEOUT = 300;
     private const array REDIRECTS = [301, 302, 303, 307, 308];
@@ -472,9 +470,10 @@ final class GitHubClient
         return ['Accept' => 'application/vnd.github+json', 'X-GitHub-Api-Version' => '2022-11-28'];
     }
 
-    private static function limit(?string $saveTo): int
+    /** API answers are capped; a package zip streamed to a file has no size limit (a large theme must still install). */
+    private static function limit(?string $saveTo): ?int
     {
-        return null === $saveTo ? self::MAX_API_BYTES : self::MAX_ZIP_BYTES;
+        return null === $saveTo ? self::MAX_API_BYTES : null;
     }
 
     /**
@@ -485,7 +484,8 @@ final class GitHubClient
      */
     private static function sized(array $response, ?string $saveTo): array
     {
-        if (self::received($response, $saveTo) > self::limit($saveTo)) {
+        $limit = self::limit($saveTo);
+        if (null !== $limit && self::received($response, $saveTo) > $limit) {
             throw new GitHubError(GitHubErrorKind::TooLarge, $response['status']);
         }
 
