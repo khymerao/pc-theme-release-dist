@@ -53,7 +53,7 @@ final class PluginsTab
             $this->tokens,
             View::installsAllowed(PackageType::Plugin),
             $states,
-            $this->webhooks->links($statuses, $states),
+            $this->webhooks->links($statuses),
             $this->webhooks->received($statuses),
             $shown,
             Screen::query('edit'),

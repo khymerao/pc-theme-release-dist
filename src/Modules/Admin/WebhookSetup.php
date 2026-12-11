@@ -9,7 +9,6 @@ use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
-use ProCoders\ThemeRelease\Domain\Release\StateStore;
 use ProCoders\ThemeRelease\Domain\Status\Health;
 use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
 
@@ -32,7 +31,6 @@ final class WebhookSetup
 
     public function __construct(
         private readonly Secrets $secrets,
-        private readonly StateStore $state,
         private readonly Health $health,
     ) {
     }
@@ -69,28 +67,15 @@ final class WebhookSetup
     }
 
     /**
-     * The items whose row offers "Webhook setup…" in the Themes table: no hook of this site is known yet (the stored
-     * outcome counts, not its 48-hour display age), or the item has no secret of its own (unless the constant
-     * verifies all). The Plugins table follows the same rule.
+     * The items whose row offers "Webhook setup…": every managed theme and plugin, so a working webhook can still be
+     * reconfigured (a new secret, another Payload URL). The Plugins table follows the same rule.
      *
      * @param array<string, ItemStatus> $statuses
-     * @param array<string, string>      $states
      * @return list<string> keys
      */
-    public function links(array $statuses, array $states): array
+    public function links(array $statuses): array
     {
-        $links = [];
-        foreach ($statuses as $key => $status) {
-            $stored = $this->state->delivery($status->mapping->repo);
-            $hookKnown = null !== $stored && $stored->knowsHook();
-            $state = $states[$key] ?? '';
-            $ownOrConstant = in_array($state, [self::SECRET_OWN, self::SECRET_CONSTANT, self::SECRET_CONSTANT_INVALID], true);
-            if (! $hookKnown || ! $ownOrConstant) {
-                $links[] = (string) $key;
-            }
-        }
-
-        return $links;
+        return array_map('strval', array_keys($statuses));
     }
 
     /**

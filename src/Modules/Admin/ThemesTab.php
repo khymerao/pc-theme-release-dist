@@ -43,7 +43,7 @@ final class ThemesTab
             require_once ABSPATH . 'wp-admin/includes/class-wp-list-table.php';
         }
         $states = $this->webhooks->states($statuses);
-        $table = new ThemesListTable($statuses, $this->themes, $this->tokens, View::installsAllowed(PackageType::Theme), $this->addUrlFor($statuses), $states, $this->webhooks->links($statuses, $states), $this->webhooks->received($statuses), $shown, Screen::query('edit'), Screen::query('mode'), Screen::query('webhook'), Screen::openItem(TokenSetup::ARG), '1' === Screen::query('confirm'), Screen::openItem(BranchSetup::ARG), $this->site->settings());
+        $table = new ThemesListTable($statuses, $this->themes, $this->tokens, View::installsAllowed(PackageType::Theme), $this->addUrlFor($statuses), $states, $this->webhooks->links($statuses), $this->webhooks->received($statuses), $shown, Screen::query('edit'), Screen::query('mode'), Screen::query('webhook'), Screen::openItem(TokenSetup::ARG), '1' === Screen::query('confirm'), Screen::openItem(BranchSetup::ARG), $this->site->settings());
         $table->prepare_items();
         $table->display();
         if (! View::installsAllowed(PackageType::Theme)) {

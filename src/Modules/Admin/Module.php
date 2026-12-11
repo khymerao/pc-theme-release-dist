@@ -68,7 +68,7 @@ final class Module
         ItemStore $items,
     ) {
         $this->mappings = $mappings;
-        $webhooks = new WebhookSetup($secrets, $state, $health);
+        $webhooks = new WebhookSetup($secrets, $health);
         $this->screen = new Screen($site, $secrets, $offers, $health, $log, $mappings, new ThemesTab($offers, $themes, $webhooks, $tokens, $site), new PluginsTab($offers, $plugins, $mappings, $tokens, $webhooks, $site), new ConfirmationView($site, $offers, $themes, $plugins, $installs, $mappings), $themes, $plugins, $webhooks);
         $this->actions = new Actions($site, $secrets, $mappings, $state, $offers, $checker, $log, $env, $themes, $installs, $tokens, $pending, $plugins, $items);
         self::$networkActive = $plugins->selfNetworkActive();
