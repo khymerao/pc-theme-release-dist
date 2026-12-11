@@ -67,6 +67,7 @@ same name is refused.
 - Staging: tag with a suffix (`v1.2.0-rc.1`) on `develop`.
 - Production: tag without a suffix (`v1.2.0`) on `main`.
 - Three or more numbers work: `v1.0.40.39`, `v1.0.40.39-rc.1`. `v1.0.40` < `v1.0.40.0` < `v1.0.40.1`.
+- The prefix is optional and either case: `v1.4.10`, `V1.4.10` and `1.4.10` are the same version.
 
 **Branches per theme and per plugin.** `develop` and `main` are the site's branches (**Channel & GitHub** tab). A theme or plugin
 that releases from other branches gets its own: **Staging branch** and **Production branch** on **Add theme** /

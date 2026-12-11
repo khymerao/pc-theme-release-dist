@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Domain\Release;
 
 /**
- * SemVer 2.0 with an optional leading "v", extended to three or more numbers (`v1.0.40.39`). Numbers compare
+ * SemVer 2.0 with an optional leading "v" or "V", extended to three or more numbers (`v1.0.40.39`). Numbers compare
  * left to right; when one version has more numbers and the rest are equal, it is the newer one (`1.0.40` <
  * `1.0.40.0`), like PHP version_compare(). Build metadata is accepted and ignored for ordering.
  */
 final readonly class SemVer
 {
-    private const string PATTERN = '/^v?((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2,})'
+    private const string PATTERN = '/^[vV]?((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2,})'
         . '(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?'
         . '(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/';
 
