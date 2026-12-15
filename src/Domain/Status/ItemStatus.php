@@ -453,7 +453,7 @@ final readonly class ItemStatus
         }
         if (ItemStore::FATAL === $verification['state'] && str_starts_with($verification['detail'], ItemStore::RESTORE_FAILED . ':')) {
             /* translators: 1: tag, 2: folder of the kept backup */
-            return sprintf(__('Error: the update to %1$s needs the previous version back, but it could not be put back automatically (the files could not be written). It is tried again every hour, five times; its copy is kept in %2$s. Roll back to an earlier version, or update again.', 'pc-theme-release'), $verification['tag'], substr($verification['detail'], strlen(ItemStore::RESTORE_FAILED) + 1));
+            return sprintf(__('Error: the update to %1$s needs the previous version back, but it could not be put back automatically (the files could not be written). Its copy is kept in %2$s. Update again: the update uses that copy as its backup. Or roll back to an earlier version.', 'pc-theme-release'), $verification['tag'], substr($verification['detail'], strlen(ItemStore::RESTORE_FAILED) + 1));
         }
         if (ItemStore::NOT_VERIFIED === $verification['state'] && ItemStore::UNFINISHED === $verification['detail']) {
             /* translators: %s: tag */

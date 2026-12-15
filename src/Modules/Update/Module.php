@@ -266,7 +266,7 @@ final class Module
      */
     public static function onAdminInitVerify(): void
     {
-        if (! self::pendingExists() || ! self::mayResolve() || ! self::instance()->pendingDue(false)) {
+        if (! self::pendingExists() || ! self::mayResolve() || ! self::instance()->verifier->hasDue()) {
             return;
         }
         self::instance()->resolveDead();
@@ -278,7 +278,7 @@ final class Module
      */
     public static function onSetupTheme(): void
     {
-        if (! FileTree::anyBackup(WP_CONTENT_DIR) || ! is_main_site() || ! self::pendingExists() || ! self::instance()->pendingDue(true)) {
+        if (! FileTree::anyBackup(WP_CONTENT_DIR) || ! is_main_site() || ! self::pendingExists() || ! self::instance()->verifier->hasRestorable()) {
             return;
         }
         self::instance()->restoreEarly();
@@ -291,6 +291,8 @@ final class Module
             return;
         }
         try {
+            // Putting files back must not stop half way.
+            $this->core->keepRunning();
             $this->verifier->restoreDeadUnfinished();
         } finally {
             $this->core->releaseLock();
@@ -301,7 +303,7 @@ final class Module
     public static function onCronVerify(): void
     {
         // Also when only a backup is left: resolveDead() deletes the backups no pending check names.
-        if (FileTree::anyBackup(WP_CONTENT_DIR) || (self::pendingExists() && self::instance()->pendingDue(false))) {
+        if (FileTree::anyBackup(WP_CONTENT_DIR) || (self::pendingExists() && self::instance()->verifier->hasDue())) {
             self::instance()->resolveDead();
         }
     }
@@ -316,40 +318,14 @@ final class Module
             return;
         }
         try {
+            // A dead check may put files back, which must not stop half way.
+            $this->core->keepRunning();
             $this->verifier->resolveDead();
         } finally {
             $this->core->releaseLock();
         }
     }
 
-    /**
-     * Whether a pending check may be resolved now: one not waiting for a restore's next try (Verifier::putBack()).
-     * With $restorable, only one setup_theme can act on: dead by its age, with a backup to put back.
-     */
-    private function pendingDue(bool $restorable): bool
-    {
-        $pending = get_option(\ProCoders\ThemeRelease\Core\Support\Keys::PENDING, []);
-        if (! is_array($pending)) {
-            return false;
-        }
-        $now = $this->env->now();
-        foreach ($pending as $entry) {
-            if (! is_array($entry) || $now < (is_int($entry['retry_at'] ?? null) ? $entry['retry_at'] : 0)) {
-                continue;
-            }
-            if (! $restorable) {
-                return true;
-            }
-            $started = is_int($entry['started'] ?? null) ? $entry['started'] : 0;
-            if ('' !== ($entry['backup'] ?? '') && $now - $started >= Verifier::DEAD_AFTER) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /** The plugin's capability rule for updates: a super admin on a network; update_themes or update_plugins. */
     private static function pendingExists(): bool
     {
         $pending = get_option(\ProCoders\ThemeRelease\Core\Support\Keys::PENDING, []);
@@ -357,6 +333,7 @@ final class Module
         return is_array($pending) && [] !== $pending;
     }
 
+    /** The plugin's capability rule for updates: a super admin on a network; update_themes or update_plugins. */
     private static function mayResolve(): bool
     {
         if (is_multisite() && ! is_super_admin()) {

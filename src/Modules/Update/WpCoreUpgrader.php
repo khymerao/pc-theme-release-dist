@@ -57,9 +57,17 @@ final class WpCoreUpgrader implements CoreUpgrader
     {
         self::loadUpgrader();
 
-        // Only the lock: keeping the request alive is done where files are about to change (Installer::beforeInstall(),
-        // Verifier's restores), so a resolve on an admin page or in cron does not run on after its visitor left.
+        // Only the lock: keepRunning() is called where files are about to change.
         return \WP_Upgrader::create_lock(Keys::LOCK, self::LOCK_TIMEOUT);
+    }
+
+    public function keepRunning(): void
+    {
+        ignore_user_abort(true);
+        $limit = (int) ini_get('max_execution_time');
+        if (function_exists('set_time_limit') && 0 !== $limit && $limit < self::LOCK_TIMEOUT) {
+            set_time_limit(self::LOCK_TIMEOUT);
+        }
     }
 
     public function releaseLock(): void

@@ -240,7 +240,7 @@ final class MappingRepository
         $mapping = $this->requireMovable($from, $to);
         $moved = new Mapping($to, $mapping->repo, $mapping->branches, null, false, $mapping->repoId, $mapping->refusal, PackageType::Theme);
         $option = self::option(PackageType::Theme);
-        $raw = $this->storage->getArray($option);
+        $raw = $this->storage->freshArray($option);
         unset($raw[$from]);
         $raw[$to] = $moved->toArray();
         $this->storage->set($option, $raw, false);

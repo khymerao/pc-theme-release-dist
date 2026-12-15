@@ -63,13 +63,8 @@ final class ThemesListTable extends \WP_List_Table
         string $folder = '',
     ) {
         parent::__construct(['plural' => 'pctr-themes', 'singular' => 'pctr-theme', 'ajax' => false]);
-        // The same rule as the Plugins table (ItemCells::openRow(), fable review 3 #4); Theme folder is themes only and
-        // opens when no other view is.
-        [$editing, $mode] = ItemCells::openRow($statuses, $installsAllowed, $webhookLinks, $shown, $edit, $mode, $webhook, $token, $branches);
-        if ('' === $editing && isset($statuses[$folder])) {
-            [$editing, $mode] = [$folder, ThemeFolder::ARG];
-        }
-        [$this->editing, $this->editMode] = [$editing, $mode];
+        // The same rule as the Plugins table (ItemCells::openRow(), fable review 3 #4).
+        [$this->editing, $this->editMode] = ItemCells::openRow($statuses, $installsAllowed, $webhookLinks, $shown, $edit, $mode, $webhook, $token, $branches, $folder);
     }
 
     /** @return array<string, string> */
@@ -110,7 +105,7 @@ final class ThemesListTable extends \WP_List_Table
             return;
         }
         $key = $item->mapping->key;
-        if (ThemeFolder::ARG === $this->editMode) {
+        if (ItemCells::ROW_FOLDER === $this->editMode) {
             ThemeFolder::renderRow(Tab::Themes, $item->mapping, $this->name($item), $this->get_column_count(), $this->folderChoices(), Screen::query('pctr_' . ThemeFolder::FIELD));
             return;
         }

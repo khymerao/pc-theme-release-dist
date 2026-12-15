@@ -11,7 +11,6 @@ use ProCoders\ThemeRelease\Core\GitHub\GitHubErrorKind;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\GitHub\Zipball;
 use ProCoders\ThemeRelease\Core\Support\Environment;
-use ProCoders\ThemeRelease\Core\Support\FileTree;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Domain\Package\Plugins;
@@ -54,9 +53,6 @@ final class Installer
      * stylesheet or basename is empty, so it never collides with an item's key.
      */
     public const string FRESH = '';
-
-    /** The time limit of a run once its files change: the install lock's lifetime. */
-    private const int RUN_SECONDS = 600;
 
     /** @var \Closure(): string */
     private \Closure $tempFile;
@@ -145,9 +141,8 @@ final class Installer
         if (null !== $key && null !== $run) {
             // From here core deletes the old folder and copies the new one: the copy must finish. A proxy in front of
             // the site (CloudFront answers 504 after about 60 s) closes the browser's connection, and PHP would stop
-            // at core's next progress line. Core set its own 300 s limit just before this filter; it is raised to the
-            // lock's lifetime, never lowered (0, no limit, stays).
-            FileTree::uninterrupted(self::RUN_SECONDS);
+            // at core's next progress line. Core set its own 300 s limit just before this filter; keepRunning() raises it.
+            $this->core->keepRunning();
             $this->verifier->before($key, $run);
         }
     }

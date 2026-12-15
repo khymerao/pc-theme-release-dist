@@ -36,18 +36,6 @@ final class Verifier
     /** A pending entry older than this (seconds) belongs to a request that died. */
     public const int DEAD_AFTER = 300;
 
-    /** The time limit a restore runs under (as long as the install lock). */
-    private const int RESTORE_SECONDS = 600;
-
-    /** A restore that failed is tried again after this many seconds, this many times in all. */
-    private const int RETRY_AFTER = 3600;
-    private const int MAX_ATTEMPTS = 5;
-
-    /** What restoreUnfinished() did: put the backup back, kept it after a failed try, or had none to put back. */
-    private const string RESTORED = 'restored';
-    private const string KEPT = 'kept';
-    private const string NO_BACKUP = 'no_backup';
-
     /** Set once an automatic rollback happened in this request: the rest of a bulk run is refused (C28). */
     private bool $rolledBack = false;
 
@@ -99,13 +87,20 @@ final class Verifier
         }
         $mapping = $this->mappings->get($key);
         $type = $this->mappings->typeOf($key);
+        $kept = $this->pending->get($key);
+        if (null !== $kept && self::hasBackup($kept)) {
+            // An earlier run of this item never finished and its backup is still here (its restore failed, or it was
+            // not due yet): the files now are not known to be whole, the backup is. This run keeps that backup and
+            // what was in force before it, so whatever happens to this run, the last whole version is what comes back.
+            $this->baseline[$key] = true === ($kept['baseline'] ?? false);
+            $this->pending->add($key, ['tag' => $run['tag'], 'sha' => $run['sha'], 'started' => $this->env->now(), 'previous' => $kept] + array_diff_key($kept, ['restore_failed' => true, 'previous' => true]));
+            return;
+        }
         $folder = $this->folderOf($key, $type);
         $backup = '';
         if (null !== $mapping && '' !== $folder && 'direct' === get_filesystem_method()) {
             $backup = FileTree::backupPath($this->contentDir, $folder, $this->env->now());
-            if (FileTree::backup($folder, $backup)) {
-                FileTree::holdAlive($backup);
-            } else {
+            if (! FileTree::backup($folder, $backup)) {
                 $backup = '';
             }
         }
@@ -138,6 +133,11 @@ final class Verifier
         if (null === $entry) {
             return;
         }
+        if (is_array($entry['previous'] ?? null)) {
+            // This run reused a kept backup (before()): the entry it replaced comes back, the backup stays.
+            $this->pending->add($key, $entry['previous']);
+            return;
+        }
         FileTree::deleteBackup(is_string($entry['backup'] ?? null) ? $entry['backup'] : '');
         $this->pending->remove($key);
     }
@@ -166,15 +166,14 @@ final class Verifier
         $this->sweepBackups();
         foreach ($this->pending->all() as $key => $entry) {
             $key = (string) $key;
-            if (! $this->dead($entry)) {
-                continue;
-            }
-            if ($this->env->now() < (is_int($entry['retry_at'] ?? null) ? $entry['retry_at'] : 0)) {
-                // A restore failed: nothing is probed or decided until it is tried again.
+            if (! $this->dead($entry) || true === ($entry['restore_failed'] ?? false)) {
+                // Running, or a restore that failed: it waits for the owner (Update again reuses its backup).
                 continue;
             }
             if (! $this->finished($key, $entry)) {
-                if (self::NO_BACKUP === $this->restoreUnfinished($key, $entry)) {
+                if (self::hasBackup($entry)) {
+                    $this->restoreUnfinished($key, $entry);
+                } else {
                     $this->unfinishedWithoutBackup($key, $entry);
                 }
                 continue;
@@ -185,21 +184,21 @@ final class Verifier
     }
 
     /**
-     * Deletes the backups no pending check names, whose worker is gone and which are older than DEAD_AFTER: a worker
-     * killed after its backup but before its pending entry, or an entry replaced by a later run of the same item.
-     * Otherwise the backup folder would stay, and setup_theme would read the pending option on every request.
+     * Deletes the backups no pending check names (a worker killed after its backup but before its pending entry).
+     * Runs under the install lock, so no run is between those two steps now. Compared by name: an entry keeps its
+     * absolute path, and a site moved to another path still names its backup.
      */
     private function sweepBackups(): void
     {
         $named = [];
         foreach ($this->pending->all() as $entry) {
-            if (is_string($entry['backup'] ?? null)) {
-                $named[$entry['backup']] = true;
+            if (is_string($entry['backup'] ?? null) && '' !== $entry['backup']) {
+                $named[basename($entry['backup'])] = true;
             }
         }
         $dirs = glob($this->contentDir . '/' . FileTree::BACKUP_DIR . '/' . FileTree::BACKUP_PREFIX . '*', GLOB_ONLYDIR);
         foreach (false === $dirs ? [] : $dirs as $dir) {
-            if (! isset($named[$dir]) && FileTree::age($dir, $this->env->now()) >= self::DEAD_AFTER && ! FileTree::alive($dir)) {
+            if (! isset($named[basename($dir)])) {
                 FileTree::deleteBackup($dir);
             }
         }
@@ -215,27 +214,68 @@ final class Verifier
     {
         foreach ($this->pending->all() as $key => $entry) {
             $key = (string) $key;
-            if ($this->dead($entry) && ! $this->finished($key, $entry)) {
+            if ($this->restorable($key, $entry)) {
                 $this->restoreUnfinished($key, $entry);
             }
         }
     }
 
     /**
-     * Whether the request of a pending entry is over: DEAD_AFTER seconds passed, and the worker no longer holds the
-     * alive file next to its backup (a slow update that still copies is left alone, however long it takes).
+     * Whether restoreDeadUnfinished() has anything to do: the one test, asked before the install lock is taken, so a
+     * visitor's request that would do nothing takes no lock.
+     */
+    public function hasRestorable(): bool
+    {
+        foreach ($this->pending->all() as $key => $entry) {
+            if ($this->restorable((string) $key, $entry)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Whether resolveDead() has anything to do: an entry whose request is over and whose restore did not fail. */
+    public function hasDue(): bool
+    {
+        foreach ($this->pending->all() as $entry) {
+            if ($this->dead($entry) && true !== ($entry['restore_failed'] ?? false)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * An entry setup_theme puts back: its request is over, core never finished, its backup is here, no restore failed.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private function restorable(string $key, array $entry): bool
+    {
+        return $this->dead($entry) && true !== ($entry['restore_failed'] ?? false) && self::hasBackup($entry) && ! $this->finished($key, $entry);
+    }
+
+    /**
+     * Whether the request of a pending entry is over: DEAD_AFTER seconds passed. Every caller runs under the install
+     * lock, which a running update holds for its whole run.
      *
      * @param array<string, mixed> $entry
      */
     private function dead(array $entry): bool
     {
         $started = is_int($entry['started'] ?? null) ? $entry['started'] : 0;
-        if ($this->env->now() - $started < self::DEAD_AFTER) {
-            return false;
-        }
-        $backup = is_string($entry['backup'] ?? null) ? $entry['backup'] : '';
 
-        return '' === $backup || ! FileTree::alive($backup);
+        return $this->env->now() - $started >= self::DEAD_AFTER;
+    }
+
+    /** @param array<string, mixed> $entry */
+    private static function hasBackup(array $entry): bool
+    {
+        $backup = $entry['backup'] ?? null;
+
+        return is_string($backup) && '' !== $backup && is_dir($backup);
     }
 
     /**
@@ -260,20 +300,14 @@ final class Verifier
      *
      * @param array<string, mixed> $entry
      */
-    private function restoreUnfinished(string $key, array $entry): string
+    private function restoreUnfinished(string $key, array $entry): void
     {
         $mapping = $this->mappings->get($key);
-        $backup = is_string($entry['backup'] ?? null) ? $entry['backup'] : '';
-        if (null === $mapping || '' === $backup || ! is_dir($backup)) {
-            return self::NO_BACKUP;
-        }
+        $backup = (string) $entry['backup'];
         $type = $this->mappings->typeOf($key);
         $folder = $this->folderOf($key, $type);
-        if ('' === $folder) {
-            return self::NO_BACKUP;
-        }
-        if (! $this->putBack($key, $entry, $backup, $folder)) {
-            return self::KEPT;
+        if (null === $mapping || '' === $folder || ! $this->putBack($key, $entry, $backup, $folder)) {
+            return;
         }
         self::invalidateOpcache($folder);
         $record = is_array($entry['record'] ?? null) ? InstallRecord::fromArray($entry['record']) : null;
@@ -286,8 +320,6 @@ final class Verifier
         $this->log->add('auto_rollback', $mapping->repo->full(), $tag, 0, $type->value . ' the update did not finish');
         $this->pending->remove($key);
         UpdateTransient::refresh();
-
-        return self::RESTORED;
     }
 
     /**
@@ -307,32 +339,21 @@ final class Verifier
     }
 
     /**
-     * FileTree::replace() for a restore, which must not stop half way: the request keeps running. When it fails, the
-     * backup and the pending entry stay, so a later request tries again (at most once an hour); the first failure is
-     * logged and shown on the row with where the backup is.
+     * FileTree::replace() for a restore. A failure is not a passing state (permissions, a full disk): it is tried
+     * once; the backup and the pending entry stay, marked, and the row says where the backup is. "Update again" then
+     * reuses that backup (before()).
      *
      * @param array<string, mixed> $entry
      */
     private function putBack(string $key, array $entry, string $backup, string $folder): bool
     {
-        $retryAt = is_int($entry['retry_at'] ?? null) ? $entry['retry_at'] : 0;
-        if ($this->env->now() < $retryAt) {
-            return false;
-        }
-        FileTree::uninterrupted(self::RESTORE_SECONDS);
         if (FileTree::replace($backup, $folder)) {
             return true;
         }
         $tag = is_string($entry['tag'] ?? null) ? $entry['tag'] : '';
-        if (0 === $retryAt) {
-            $type = $this->mappings->typeOf($key);
-            $this->log->add('restore_failed', $this->mappings->get($key)?->repo->full() ?? '', $tag, 0, $type->value . ' ' . $backup);
-            $this->items->setVerification($key, ItemStore::FATAL, $this->env->now(), $tag, ItemStore::RESTORE_FAILED . ':' . $backup);
-        }
-        $attempts = (is_int($entry['attempts'] ?? null) ? $entry['attempts'] : 0) + 1;
-        // After the last try the entry and its backup stay for the owner (the row says where), nothing is tried again.
-        $retryAt = $attempts < self::MAX_ATTEMPTS ? $this->env->now() + self::RETRY_AFTER : PHP_INT_MAX;
-        $this->pending->add($key, ['retry_at' => $retryAt, 'attempts' => $attempts] + $entry);
+        $this->log->add('restore_failed', $this->mappings->get($key)?->repo->full() ?? '', $tag, 0, $this->mappings->typeOf($key)->value . ' ' . $backup);
+        $this->items->setVerification($key, ItemStore::FATAL, $this->env->now(), $tag, ItemStore::RESTORE_FAILED . ':' . $backup);
+        $this->pending->add($key, ['restore_failed' => true] + $entry);
 
         return false;
     }

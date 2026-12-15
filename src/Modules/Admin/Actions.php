@@ -334,11 +334,18 @@ final class Actions
         $flagged = $this->tokens->usesOwn($from);
         $token = $this->tokens->ownToMove($mapping);
         $secret = $this->secrets->itemSecretToMove($from, $repo);
-        $this->tokens->adoptOwn($to, $repo, $token, $flagged);
-        if (null !== $secret) {
-            $this->secrets->storeItemSecret($to, $repo, $secret);
+        try {
+            $this->tokens->adoptOwn($to, $repo, $token, $flagged);
+            if (null !== $secret) {
+                $this->secrets->storeItemSecret($to, $repo, $secret);
+            }
+            $moved = $this->mappings->moveTheme($from, $to);
+        } catch (ValidationError $error) {
+            // "Nothing was changed": what was written for the new folder goes again.
+            $this->tokens->removeOwn($to);
+            $this->secrets->deleteItemSecret($to);
+            throw $error;
         }
-        $moved = $this->mappings->moveTheme($from, $to);
         $this->forgetItem($from);
         $this->log->add('theme_folder_changed', $repo, '', 0, 'from ' . $from . ' to ' . $to);
         if ($this->site->isOperational()) {

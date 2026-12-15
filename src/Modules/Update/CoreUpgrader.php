@@ -27,6 +27,12 @@ interface CoreUpgrader
 
     public function releaseLock(): void;
 
+    /**
+     * Keeps this request running while files change: a closed browser connection (a proxy's timeout) no longer stops
+     * PHP at its next output, and the time limit is raised to the lock's lifetime, never lowered (0, none, stays).
+     */
+    public function keepRunning(): void;
+
     /** @return list<string> Entry names directly inside $dir (no "." / ".."). */
     public function children(string $dir): array;
 

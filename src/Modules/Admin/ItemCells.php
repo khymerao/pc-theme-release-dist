@@ -23,10 +23,12 @@ final class ItemCells
     public const string ROW_WEBHOOK = 'webhook';
     public const string ROW_TOKEN = 'token';
     public const string ROW_BRANCHES = 'branches';
+    public const string ROW_FOLDER = 'folder';
 
     /**
      * Which inline row the display args open, one rule for both tables: a secret shown once now; else the `webhook`
-     * arg, only for a row that shows Webhook setup…; else the token view; else the branch view; else `edit=` with
+     * arg, only for a row that shows Webhook setup…; else the token view; else the branch view; else the Theme folder
+     * view (themes only: the Plugins table passes ''); else `edit=` with
      * `mode=token` (an old link), `mode=record` while the item can record, or Change version while it can change.
      *
      * @param array<string, ItemStatus>   $statuses     Keyed by item key.
@@ -34,7 +36,7 @@ final class ItemCells
      * @param array{0: string, 1: string} $shown        The item and the secret generated for this user, shown once now.
      * @return array{0: string, 1: string} The item key ('' for none) and the ROW_* mode.
      */
-    public static function openRow(array $statuses, bool $installsAllowed, array $webhookLinks, array $shown, string $edit, string $mode, string $webhook, string $token, string $branches): array
+    public static function openRow(array $statuses, bool $installsAllowed, array $webhookLinks, array $shown, string $edit, string $mode, string $webhook, string $token, string $branches, string $folder = ''): array
     {
         if ('' !== $shown[0] && isset($statuses[$shown[0]])) {
             return [$shown[0], self::ROW_WEBHOOK];
@@ -47,6 +49,9 @@ final class ItemCells
         }
         if (isset($statuses[$branches])) {
             return [$branches, self::ROW_BRANCHES];
+        }
+        if (isset($statuses[$folder])) {
+            return [$folder, self::ROW_FOLDER];
         }
         $status = $statuses[$edit] ?? null;
         if (null === $status) {

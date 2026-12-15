@@ -155,7 +155,7 @@ taken, so there is no automatic rollback: the check after the update still runs,
 "Check again" and the manual **Change version** link, and Health & log (and Site Health) say that automatic rollback is off.
 An update the server stopped while it copied files (a killed PHP worker) is put back from the backup once its lock
 expires (10 minutes), on the next request of any visitor, before the theme loads; a restore that cannot write the files
-keeps the backup and the folder as they are, says where the backup is, and is tried again every hour (five times).
+keeps the backup, says where it is, and waits: updating again uses that backup.
 
 **Downgrade.** Going back to a release of ProCoders Release older than this one is not supported once a plugin is
 mapped: older releases ignore the plugin settings but keep them.

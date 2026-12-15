@@ -23,14 +23,8 @@ final class FileTree
     /** The folder backups were kept in up to 1.7.8 (core's working folder); still read by uninstall. */
     public const string LEGACY_BACKUP_DIR = 'upgrade';
 
-    /** The suffix of the file a running update holds locked next to its backup (alive()). */
-    private const string ALIVE_SUFFIX = '.alive';
-
     /** Marks the folders replace() stages next to the item's folder; WordPress lists no folder starting with ".". */
     private const string STAGED_MARK = '-pc-release-';
-
-    /** @var array<string, resource> backup => the open, locked alive file of this request */
-    private static array $held = [];
 
     /** The backup folder of an installed item folder, taken at $now. */
     public static function backupPath(string $contentDir, string $folder, int $now): string
@@ -75,20 +69,16 @@ final class FileTree
         return false;
     }
 
-    /** Deletes a backup folder and its alive file; any other path is left alone. The backup folder goes once empty. */
+    /** Deletes a backup folder; any other path is left alone. The backup folder goes once empty. */
     public static function deleteBackup(string $dir): void
     {
         if (! self::isBackup($dir)) {
             return;
         }
         self::delete($dir);
-        $alive = $dir . self::ALIVE_SUFFIX;
-        if (isset(self::$held[$dir])) {
-            fclose(self::$held[$dir]);
-            unset(self::$held[$dir]);
-        }
-        if (is_file($alive)) {
-            unlink($alive);
+        // 1.7.10 kept a lock file next to each backup.
+        if (is_file($dir . '.alive')) {
+            unlink($dir . '.alive');
         }
         $parent = dirname($dir);
         if (self::BACKUP_DIR !== basename($parent) || ! is_dir($parent)) {
@@ -102,75 +92,6 @@ final class FileTree
                 }
             }
             rmdir($parent);
-        }
-    }
-
-    /**
-     * Marks the update that took $backup as running, until this request ends: a file next to the backup, locked. The
-     * operating system drops the lock when the PHP worker stops in any way, so alive() tells a slow update from one
-     * whose worker was killed.
-     */
-    public static function holdAlive(string $backup): void
-    {
-        if (! self::isBackup($backup) || isset(self::$held[$backup])) {
-            return;
-        }
-        $handle = fopen($backup . self::ALIVE_SUFFIX, 'c');
-        if (false === $handle) {
-            return;
-        }
-        if (! flock($handle, LOCK_EX | LOCK_NB)) {
-            fclose($handle);
-            return;
-        }
-        self::$held[$backup] = $handle;
-    }
-
-    /**
-     * Whether the update that took $backup is still running in another request: its alive file is locked. False when
-     * there is no alive file or it can be locked (the worker stopped). A filesystem without locks says false, so the
-     * time rule alone decides there, as before.
-     */
-    public static function alive(string $backup): bool
-    {
-        if (isset(self::$held[$backup])) {
-            return true;
-        }
-        $file = $backup . self::ALIVE_SUFFIX;
-        if (! self::isBackup($backup) || ! is_file($file)) {
-            return false;
-        }
-        $handle = fopen($file, 'c');
-        if (false === $handle) {
-            return false;
-        }
-        $free = flock($handle, LOCK_EX | LOCK_NB);
-        if ($free) {
-            flock($handle, LOCK_UN);
-        }
-        fclose($handle);
-
-        return ! $free;
-    }
-
-    /** Seconds from when $path was last written to $now. */
-    public static function age(string $path, int $now): int
-    {
-        $written = filemtime($path);
-
-        return false === $written ? 0 : $now - $written;
-    }
-
-    /**
-     * Keeps this request running until the files are in place: a closed browser connection (a proxy's timeout) no
-     * longer stops PHP at its next output, and the time limit is raised to $seconds, never lowered (0 is none).
-     */
-    public static function uninterrupted(int $seconds): void
-    {
-        ignore_user_abort(true);
-        $limit = (int) ini_get('max_execution_time');
-        if (function_exists('set_time_limit') && 0 !== $limit && $limit < $seconds) {
-            set_time_limit($seconds);
         }
     }
 
@@ -234,11 +155,13 @@ final class FileTree
     }
 
     /**
-     * Puts the backup in place of the installed folder, so that whatever fails, a whole copy is left: the backup is
-     * first copied next to the folder (a rename from another filesystem can fail half way, a copy fails cleanly), then
-     * the folder is renamed aside and the copy renamed in, two renames in one folder; only then are the old folder and
-     * the backup deleted. On failure the folder is put back as it was and the backup stays. Copies staged by an
-     * earlier attempt that stopped are cleared first.
+     * Puts the backup in place of the installed folder so that, whatever fails, a whole copy is left. Backups and the
+     * items' folders both live under wp-content, so two renames in place usually do it: the folder aside, the backup
+     * in; nothing is copied, so a worker stopped in between leaves both whole. When a rename is refused (another
+     * filesystem, an overlay layer), the backup is copied next to the folder and renamed in; when even the folder cannot
+     * be moved aside, it is emptied and the backup copied into it. The backup is deleted only once the folder is back;
+     * on failure the folder is put back when it can be and the backup always stays. Folders staged by an earlier attempt
+     * that stopped are cleared first (WordPress lists no folder whose name starts with ".").
      */
     public static function replace(string $backup, string $folder): bool
     {
@@ -250,31 +173,42 @@ final class FileTree
         foreach ((array) glob($parent . '/' . $base . '*', GLOB_ONLYDIR) as $stale) {
             self::delete((string) $stale);
         }
-        $token = bin2hex(random_bytes(4));
-        $staged = $parent . '/' . $base . 'restore-' . $token;
-        $aside = $parent . '/' . $base . 'old-' . $token;
-        if (! self::copy($backup, $staged)) {
-            self::delete($staged);
-            return false;
+        $aside = $parent . '/' . $base . 'old-' . bin2hex(random_bytes(4));
+        $present = is_dir($folder) || is_link($folder);
+        if ($present && ! @rename($folder, $aside)) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a refused rename has a fallback below.
+            // The folder cannot move: empty it and copy the backup in; the backup stays until that copy is whole.
+            self::delete($folder);
+            if (! self::copy($backup, $folder)) {
+                return false;
+            }
+            self::deleteBackup($backup);
+
+            return true;
         }
-        $had = is_dir($folder) || is_link($folder);
-        if ($had && ! rename($folder, $aside)) {
-            self::delete($staged);
-            return false;
-        }
-        if (! rename($staged, $folder)) {
-            if ($had) {
+        if (! @rename($backup, $folder) && ! self::copyIn($backup, $folder, $parent . '/' . $base . 'restore-' . bin2hex(random_bytes(4)))) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a refused rename falls back to a copy.
+            if ($present) {
                 rename($aside, $folder);
             }
-            self::delete($staged);
             return false;
         }
-        if ($had) {
+        if ($present) {
             is_link($aside) ? unlink($aside) : self::delete($aside);
         }
+        // Gone when it was renamed in; a copied backup goes now. Either way the backup folder goes once empty.
         self::deleteBackup($backup);
 
         return true;
+    }
+
+    /** Copies $backup to $staged next to the folder, then renames it in; nothing is left behind on failure. */
+    private static function copyIn(string $backup, string $folder, string $staged): bool
+    {
+        if (self::copy($backup, $staged) && rename($staged, $folder)) {
+            return true;
+        }
+        self::delete($staged);
+
+        return false;
     }
 
     private static function keepMode(string $from, string $to): void

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ProCoders\ThemeRelease\Modules\Update;
 
-use ProCoders\ThemeRelease\Core\Support\FileTree;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubError;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
@@ -32,9 +31,6 @@ use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
  */
 final class InstallFlow
 {
-    /** The time limit of an install once its files change: the install lock's lifetime. */
-    private const int RUN_SECONDS = 600;
-
     /** @var array<string, mixed>|null the update entry core reads while commit() runs */
     private ?array $pendingEntry = null;
 
@@ -73,7 +69,7 @@ final class InstallFlow
         }
         // The new plugin's files are written in this request: a proxy's timeout must not stop it half way (core's hook
         // data of a fresh install names no item, so Installer::beforeInstall() does not see it).
-        FileTree::uninterrupted(self::RUN_SECONDS);
+        $this->core->keepRunning();
         try {
             if (null !== $this->mappings->findByRepo($repo)) {
                 throw new ValidationError('repo_already_mapped');
