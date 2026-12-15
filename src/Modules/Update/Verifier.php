@@ -17,8 +17,8 @@ use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
 
 /**
  * The check after an update of a mapped plugin or the active theme (spec D9, D10, R2–R4): before core touches the
- * files, the plugin copies the installed folder into its own backup under wp-content/pc-release-backups and probes the site
- * (baseline); after core installed the package (`upgrader_post_install`), it restores the plugin's activation (core's
+ * files, the plugin probes the site (baseline) and takes its own backup of the installed folder next to it (takeBackup());
+ * after core installed the package (`upgrader_post_install`), it restores the plugin's activation (core's
  * single upgrade path deactivated it) by writing the option, without loading the new code, then probes the site again
  * (SiteProbe) and decides:
  *
@@ -41,6 +41,9 @@ final class Verifier
 
     /** @var array<string, bool> item → whether its baseline probe passed */
     private array $baseline = [];
+
+    /** @var array<string, true> items whose pending entry this request wrote (before()) */
+    private array $started = [];
 
     public function __construct(
         private readonly MappingRepository $mappings,
@@ -76,7 +79,22 @@ final class Verifier
     }
 
     /**
-     * `upgrader_pre_install`, for a run of ours: baseline probe, own backup, pending entry. Never refuses the install.
+     * Whether the plugin takes the backup of $key itself: a checked item, its folder here (not a link, which is never
+     * moved or copied), a direct filesystem. Installer::packageOptions() then lets core skip its own temporary backup.
+     */
+    public function takesBackup(string $key): bool
+    {
+        if (! $this->covers($key) || 'direct' !== get_filesystem_method()) {
+            return false;
+        }
+        $folder = $this->folderOf($key, $this->mappings->typeOf($key));
+
+        return is_dir($folder) && ! is_link($folder);
+    }
+
+    /**
+     * `upgrader_pre_install`, for a run of ours: baseline probe and the pending entry, which names the backup takeBackup()
+     * takes once the package passed its checks. Never refuses the install.
      *
      * @param array{tag: string, sha: string} $run
      * @param (\Closure(string): void)|null $say A line on core's update screen.
@@ -98,18 +116,13 @@ final class Verifier
             $say(__('Keeping the backup copy of the earlier update that did not finish.', 'pc-theme-release'));
             $this->baseline[$key] = true === ($kept['baseline'] ?? false);
             $this->pending->add($key, ['tag' => $run['tag'], 'sha' => $run['sha'], 'started' => $this->env->now(), 'previous' => $kept] + array_diff_key($kept, ['restore_failed' => true, 'previous' => true]));
+            $this->started[$key] = true;
             return;
         }
         $folder = $this->folderOf($key, $type);
-        $backup = '';
-        if (null !== $mapping && '' !== $folder && 'direct' === get_filesystem_method()) {
-            $say(__('Making a backup copy of the current version…', 'pc-theme-release'));
-            $backup = FileTree::backupPath($this->contentDir, $folder, $this->env->now());
-            if (! FileTree::backup($folder, $backup)) {
-                $backup = '';
-                $say(__('The backup copy could not be made: the update goes on without an automatic rollback.', 'pc-theme-release'));
-            }
-        }
+        $backup = $this->takesBackup($key) ? FileTree::backupPath($folder, $this->env->now()) : '';
+        // The check runs while the current version is still in its folder; the entry keeps the folder's path (an extra
+        // theme root, register_theme_directory(), is not found again once the folder moved).
         $say(__('Checking that the site works before the update…', 'pc-theme-release'));
         $verdict = $this->probe->probe($key, $type);
         $this->baseline[$key] = 'pass' === $verdict['state'];
@@ -125,14 +138,79 @@ final class Verifier
             'active' => $plugin && $this->plugins->isActive($key),
             'network' => $plugin && $this->plugins->networkActive($key),
             'backup' => $backup,
+            'folder' => $folder,
             'baseline' => $this->baseline[$key],
             'started' => $this->env->now(),
         ]);
+        $this->started[$key] = true;
     }
 
     /**
-     * The install of $key was refused before core touched its files (source selection): the backup copy made in
-     * before() and the pending entry go, so nothing is restored or judged later (e2e fixes #8).
+     * `upgrader_source_selection`, after every check of the package (late priority) and right before core replaces the
+     * folder: the backup the pending entry names (before()) is taken. Not earlier: the folder stays in place while
+     * maintenance mode starts (pre-install) and while a package may still be refused. The entry names the backup
+     * before it exists, so a worker killed in between leaves no backup the sweep would take for an orphan.
+     *
+     * $move (core takes no temporary backup of this item, Installer::packageOptions()): the folder itself moves aside,
+     * one rename on its own disk, else a copy; with neither the install must not go on (false, the entry goes). Without
+     * $move core moves the folder to its temporary backup itself, so this is a copy, and a failed copy only means no
+     * automatic rollback (core still puts its own backup back if the install fails).
+     *
+     * @param (\Closure(string): void)|null $say A line on core's update screen.
+     */
+    public function takeBackup(string $key, bool $move, ?\Closure $say = null): bool
+    {
+        $say ??= static function (string $text): void {
+        };
+        $entry = isset($this->started[$key]) ? $this->pending->get($key) : null;
+        $backup = is_string($entry['backup'] ?? null) ? $entry['backup'] : '';
+        // Nothing to take, or the backup kept from an earlier run that did not finish (before()).
+        if (null === $entry || '' === $backup || is_dir($backup)) {
+            return true;
+        }
+        $folder = $this->entryFolder($key, $entry);
+        if ($move && FileTree::moveAside($folder, $backup)) {
+            $say(__('The current version was moved aside as a backup.', 'pc-theme-release'));
+            return true;
+        }
+        $say(__('Making a backup copy of the current version…', 'pc-theme-release'));
+        if (FileTree::backup($folder, $backup)) {
+            return true;
+        }
+        if (! $move) {
+            $this->pending->add($key, ['backup' => ''] + $entry);
+            $say(__('The backup copy could not be made: the update goes on without an automatic rollback.', 'pc-theme-release'));
+            return true;
+        }
+        $this->pending->remove($key);
+        unset($this->started[$key]);
+        $say(__('The backup copy could not be made: the update was stopped and the current version stays.', 'pc-theme-release'));
+
+        return false;
+    }
+
+    /**
+     * `upgrader_install_package_result` with an error, for a run this request started: core stopped after the folder
+     * was moved aside or emptied (a copy that failed). Core's own temporary backup was not taken (takesBackup()), so
+     * the backup goes back now, as core would have put its own back.
+     */
+    public function failed(string $key): void
+    {
+        $entry = isset($this->started[$key]) ? $this->pending->get($key) : null;
+        unset($this->started[$key]);
+        if (null === $entry || true === ($entry['restore_failed'] ?? false)) {
+            return;
+        }
+        if (! self::hasBackup($entry)) {
+            $this->pending->remove($key);
+            return;
+        }
+        $this->restoreUnfinished($key, $entry);
+    }
+
+    /**
+     * The install of $key was refused before core touched its files (source selection): the pending entry goes, so
+     * nothing is restored or judged later (e2e fixes #8).
      */
     public function abandon(string $key): void
     {
@@ -145,6 +223,8 @@ final class Verifier
             $this->pending->add($key, $entry['previous']);
             return;
         }
+        unset($this->started[$key]);
+        // Refused before takeBackup() ran: no backup was taken, the folder is untouched.
         FileTree::deleteBackup(is_string($entry['backup'] ?? null) ? $entry['backup'] : '');
         $this->pending->remove($key);
     }
@@ -156,6 +236,7 @@ final class Verifier
      */
     public function after(string $key, ?\Closure $say = null): void
     {
+        unset($this->started[$key]);
         $entry = $this->pending->get($key);
         if (null === $entry) {
             return;
@@ -212,7 +293,11 @@ final class Verifier
             }
         }
         $dirs = glob($this->contentDir . '/' . FileTree::BACKUP_DIR . '/' . FileTree::BACKUP_PREFIX . '*', GLOB_ONLYDIR);
-        foreach (false === $dirs ? [] : $dirs as $dir) {
+        $dirs = false === $dirs ? [] : $dirs;
+        foreach (FileTree::itemParents() as $parent) {
+            $dirs = array_merge($dirs, FileTree::siblings($parent));
+        }
+        foreach ($dirs as $dir) {
             if (! isset($named[basename($dir)]) && $this->env->now() - FileTree::takenAt($dir) >= Environment::RUN_SECONDS) {
                 FileTree::deleteBackup($dir);
             }
@@ -320,7 +405,7 @@ final class Verifier
         $mapping = $this->mappings->get($key);
         $backup = (string) $entry['backup'];
         $type = $this->mappings->typeOf($key);
-        $folder = $this->folderOf($key, $type);
+        $folder = $this->entryFolder($key, $entry);
         if (null === $mapping || '' === $folder || ! $this->putBack($key, $entry, $backup, $folder)) {
             return;
         }
@@ -413,7 +498,7 @@ final class Verifier
         $backup = is_string($entry['backup'] ?? null) ? $entry['backup'] : '';
         $canRestore = '' !== $backup && is_dir($backup) && true === ($entry['baseline'] ?? false);
         if ('fatal' === $verdict['state'] && $canRestore && null !== $mapping) {
-            $folder = $this->folderOf($key, $type);
+            $folder = $this->entryFolder($key, $entry);
             $restored = '' !== $folder && $this->putBack($key, $entry, $backup, $folder);
             if (! $restored && '' !== $folder) {
                 // The backup and the entry stay; nothing below may delete them.
@@ -451,8 +536,22 @@ final class Verifier
             $this->log->add('not_verified', $repo, $tag, 0, $type->value);
             $say(__('Not verified: the check could not tell whether the site works. The new version stays.', 'pc-theme-release'));
         }
-        FileTree::deleteBackup($backup);
+        // The entry goes first: a worker killed while the backup is deleted leaves an orphan the sweep removes, never a
+        // half-deleted backup an entry still names.
         $this->pending->remove($key);
+        FileTree::deleteBackup($backup);
+    }
+
+    /**
+     * The folder a pending entry's backup belongs to: the path before() stored (1.7.16+), else the item's folder now.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private function entryFolder(string $key, array $entry): string
+    {
+        $folder = $entry['folder'] ?? null;
+
+        return is_string($folder) && '' !== $folder ? $folder : $this->folderOf($key, $this->mappings->typeOf($key));
     }
 
     /** The installed folder of an item: wp-content/plugins/<folder> or the theme's directory. */

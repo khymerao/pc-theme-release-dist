@@ -63,6 +63,9 @@ final class Installer
     /** The upgrader of this request's run (upgrader_pre_download), whose screen shows the verifier's steps. */
     private mixed $upgrader = null;
 
+    /** @var array<string, true> items whose core temporary backup this request turned off (packageOptions()) */
+    private array $noCoreBackup = [];
+
     /** Whether this request turned maintenance mode on itself (a parent theme, CoreUpgrader::startParentMaintenance()). */
     private bool $ownMaintenance = false;
 
@@ -159,6 +162,76 @@ final class Installer
                 add_action('shutdown', [$this, 'endOwnMaintenance'], 5, 0);
             }
         }
+    }
+
+    /**
+     * Filter `upgrader_package_options`: for an item whose backup the verifier takes itself, core's temporary backup
+     * (6.3+) is not taken. Both would move or copy the same folder; on a shared network disk (EFS) core's copy to
+     * wp-content/upgrade-temp-backup takes about as long as the update's own copy, and a proxy cuts the request.
+     * Only for a package of ours (GitHubClient's package URL, a mapped item), never in core's automatic updates (core
+     * puts its own temporary backup back there itself). The folder is then moved aside by takeBackup() only for these
+     * items: the two always agree, so core never finds the folder gone (its move would fail) nor goes without a backup.
+     *
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public function packageOptions(array $options): array
+    {
+        $extra = is_array($options['hook_extra'] ?? null) ? $options['hook_extra'] : [];
+        $key = self::itemKey($extra);
+        $package = $options['package'] ?? null;
+        if (null === $key || ! isset($extra['temp_backup']) || ! is_string($package) || 1 !== preg_match(GitHubClient::PACKAGE_PATTERN, $package)) {
+            return $options;
+        }
+        if (doing_action('wp_maybe_auto_update') || null === $this->mappings->get($key) || ! $this->verifier->takesBackup($key)) {
+            return $options;
+        }
+        unset($extra['temp_backup']);
+        $options['hook_extra'] = $extra;
+        $this->noCoreBackup[$key] = true;
+
+        return $options;
+    }
+
+    /**
+     * Filter `upgrader_source_selection`, late (after every check of the package, core's own included): the backup is
+     * taken now, right before core replaces the folder (Verifier::takeBackup()). A package another filter refused
+     * leaves the folder untouched and the pending entry goes.
+     *
+     * @param array<string, mixed> $hookExtra
+     */
+    public function backupBeforeCopy(mixed $source, array $hookExtra): mixed
+    {
+        $key = self::itemKey($hookExtra);
+        if (null === $key || ! isset($this->runs[$key])) {
+            return $source;
+        }
+        if (is_wp_error($source)) {
+            $this->verifier->abandon($key);
+            return $source;
+        }
+        $move = isset($this->noCoreBackup[$key]);
+        if ($this->verifier->takeBackup($key, $move, $this->say(...))) {
+            return $source;
+        }
+
+        return new \WP_Error('pc_theme_release_backup_failed', __('Not updated: a backup of the current version could not be made (disk space or permissions in the themes or plugins folder).', 'pc-theme-release'));
+    }
+
+    /**
+     * Filter `upgrader_install_package_result`: an install that failed after the old folder was moved aside or emptied
+     * gets the verifier's backup back (failed()), in place of core's temporary backup.
+     *
+     * @param array<string, mixed> $hookExtra
+     */
+    public function installResult(mixed $result, array $hookExtra): mixed
+    {
+        $key = self::itemKey($hookExtra);
+        if (null !== $key && is_wp_error($result)) {
+            $this->verifier->failed($key);
+        }
+
+        return $result;
     }
 
     /** Ends the maintenance mode this request turned on (after the check, or at the request's end). */

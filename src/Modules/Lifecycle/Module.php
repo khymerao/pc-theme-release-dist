@@ -222,6 +222,11 @@ final class Module
                 FileTree::deleteBackup($dir);
             }
         }
+        foreach (FileTree::itemParents() as $parent) {
+            foreach (FileTree::siblings($parent) as $dir) {
+                FileTree::deleteBackup($dir);
+            }
+        }
     }
 
     public static function schedule(): void

@@ -87,6 +87,10 @@ final class Module
         add_filter('upgrader_post_install', [self::class, 'onPostInstall'], 20, 3);
         // Before core's own pre-install steps (it deactivates a plugin at 10): backup, baseline, pending (spec R2, R3).
         add_filter('upgrader_pre_install', [self::class, 'onPreInstall'], 5, 2);
+        add_filter('upgrader_package_options', [self::class, 'onPackageOptions'], 10, 1);
+        // After every check of the package (core's check_package() at 10 included): the backup, right before the copy.
+        add_filter('upgrader_source_selection', [self::class, 'onSourceSelected'], 1000, 4);
+        add_filter('upgrader_install_package_result', [self::class, 'onInstallPackageResult'], 10, 2);
         add_filter('upgrader_post_install', [self::class, 'onPostInstallVerify'], 30, 3);
         if (is_admin()) {
             add_action('admin_init', [self::class, 'onAdminInitVerify'], 20, 0);
@@ -244,11 +248,33 @@ final class Module
     /** Only a run this request's installer supplied is looked at; nothing is built for others. */
     public static function onPreInstall(mixed $return, mixed $hookExtra = []): mixed
     {
-        if (null !== self::$instance && is_array($hookExtra)) {
-            self::$instance->installer->beforeInstall($hookExtra);
+        if (null === self::$instance || ! is_array($hookExtra) || is_wp_error($return)) {
+            return $return;
         }
 
+        self::$instance->installer->beforeInstall($hookExtra);
+
         return $return;
+    }
+
+    /** Builds the module only for a package of ours (WP-CLI and REST updates may not have built it yet). */
+    public static function onPackageOptions(mixed $options): mixed
+    {
+        if (! is_array($options) || ! is_string($options['package'] ?? null) || 1 !== preg_match(\ProCoders\ThemeRelease\Core\GitHub\GitHubClient::PACKAGE_PATTERN, $options['package'])) {
+            return $options;
+        }
+
+        return self::instance()->installer->packageOptions($options);
+    }
+
+    public static function onSourceSelected(mixed $source, mixed $remoteSource = null, mixed $upgrader = null, mixed $hookExtra = []): mixed
+    {
+        return null === self::$instance || ! is_array($hookExtra) ? $source : self::$instance->installer->backupBeforeCopy($source, $hookExtra);
+    }
+
+    public static function onInstallPackageResult(mixed $result, mixed $hookExtra = []): mixed
+    {
+        return null === self::$instance || ! is_array($hookExtra) ? $result : self::$instance->installer->installResult($result, $hookExtra);
     }
 
     public static function onPostInstallVerify(mixed $response, mixed $hookExtra = [], mixed $result = null): mixed
@@ -278,7 +304,7 @@ final class Module
      */
     public static function onSetupTheme(): void
     {
-        if (! FileTree::anyBackup(WP_CONTENT_DIR) || ! is_main_site() || ! self::pendingExists() || ! self::instance()->verifier->hasRestorable()) {
+        if (! FileTree::anyBackup(WP_CONTENT_DIR, FileTree::itemParents()) || ! is_main_site() || ! self::pendingExists() || ! self::instance()->verifier->hasRestorable()) {
             return;
         }
         self::instance()->restoreEarly();
@@ -303,7 +329,7 @@ final class Module
     public static function onCronVerify(): void
     {
         // Also when only a backup is left: resolveDead() deletes the backups no pending check names.
-        if (FileTree::anyBackup(WP_CONTENT_DIR) || (self::pendingExists() && self::instance()->verifier->hasDue())) {
+        if (FileTree::anyBackup(WP_CONTENT_DIR, FileTree::itemParents()) || (self::pendingExists() && self::instance()->verifier->hasDue())) {
             self::instance()->resolveDead();
         }
     }
