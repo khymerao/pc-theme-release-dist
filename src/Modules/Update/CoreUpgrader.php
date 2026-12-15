@@ -33,6 +33,9 @@ interface CoreUpgrader
      */
     public function keepRunning(): void;
 
+    /** Adds a line to the update screen core shows while it runs (its skin's progress lines); escaped here. */
+    public function feedback(mixed $upgrader, string $text): void;
+
     /** @return list<string> Entry names directly inside $dir (no "." / ".."). */
     public function children(string $dir): array;
 

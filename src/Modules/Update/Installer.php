@@ -60,6 +60,9 @@ final class Installer
     /** True while a core update in this request holds the upgrader lock (taken here, released by releaseLock()). */
     private bool $holdsLock = false;
 
+    /** The upgrader of this request's run (upgrader_pre_download), whose screen shows the verifier's steps. */
+    private mixed $upgrader = null;
+
     /** @var array<string, Run> stylesheet → the package this request supplied */
     private array $runs = [];
 
@@ -143,7 +146,7 @@ final class Installer
             // the site (CloudFront answers 504 after about 60 s) closes the browser's connection, and PHP would stop
             // at core's next progress line. Core set its own 300 s limit just before this filter; keepRunning() raises it.
             $this->core->keepRunning();
-            $this->verifier->before($key, $run);
+            $this->verifier->before($key, $run, $this->say(...));
         }
     }
 
@@ -158,7 +161,13 @@ final class Installer
         if (null === $key || is_wp_error($response) || false === $response) {
             return;
         }
-        $this->verifier->after($key);
+        $this->verifier->after($key, $this->say(...));
+    }
+
+    /** One line on core's update screen: what the plugin does between core's own steps (backup, checks). */
+    private function say(string $text): void
+    {
+        $this->core->feedback($this->upgrader, $text);
     }
 
     public function now(): int
@@ -208,6 +217,7 @@ final class Installer
         if (null === $run) {
             return $this->refuseForeign($hookExtra) ?? $reply;
         }
+        $this->upgrader = $upgrader;
         // After an automatic rollback in this request, the rest of a bulk run is not installed (spec C28).
         if ($this->verifier->rolledBack()) {
             return new \WP_Error('pc_theme_release_stopped', __('Not updated: an earlier update in this run was rolled back automatically. Check the site, then update again.', 'pc-theme-release'));

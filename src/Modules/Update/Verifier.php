@@ -79,12 +79,15 @@ final class Verifier
      * `upgrader_pre_install`, for a run of ours: baseline probe, own backup, pending entry. Never refuses the install.
      *
      * @param array{tag: string, sha: string} $run
+     * @param (\Closure(string): void)|null $say A line on core's update screen.
      */
-    public function before(string $key, array $run): void
+    public function before(string $key, array $run, ?\Closure $say = null): void
     {
         if (! $this->covers($key)) {
             return;
         }
+        $say ??= static function (string $text): void {
+        };
         $mapping = $this->mappings->get($key);
         $type = $this->mappings->typeOf($key);
         $kept = $this->pending->get($key);
@@ -92,6 +95,7 @@ final class Verifier
             // An earlier run of this item never finished and its backup is still here (its restore failed, or it was
             // not due yet): the files now are not known to be whole, the backup is. This run keeps that backup and
             // what was in force before it, so whatever happens to this run, the last whole version is what comes back.
+            $say(__('Keeping the backup copy of the earlier update that did not finish.', 'pc-theme-release'));
             $this->baseline[$key] = true === ($kept['baseline'] ?? false);
             $this->pending->add($key, ['tag' => $run['tag'], 'sha' => $run['sha'], 'started' => $this->env->now(), 'previous' => $kept] + array_diff_key($kept, ['restore_failed' => true, 'previous' => true]));
             return;
@@ -99,11 +103,14 @@ final class Verifier
         $folder = $this->folderOf($key, $type);
         $backup = '';
         if (null !== $mapping && '' !== $folder && 'direct' === get_filesystem_method()) {
+            $say(__('Making a backup copy of the current version…', 'pc-theme-release'));
             $backup = FileTree::backupPath($this->contentDir, $folder, $this->env->now());
             if (! FileTree::backup($folder, $backup)) {
                 $backup = '';
+                $say(__('The backup copy could not be made: the update goes on without an automatic rollback.', 'pc-theme-release'));
             }
         }
+        $say(__('Checking that the site works before the update…', 'pc-theme-release'));
         $verdict = $this->probe->probe($key, $type);
         $this->baseline[$key] = 'pass' === $verdict['state'];
         if (! $this->baseline[$key]) {
@@ -142,8 +149,12 @@ final class Verifier
         $this->pending->remove($key);
     }
 
-    /** `upgrader_post_install`, after the install record was written: restore activation, probe, decide. */
-    public function after(string $key): void
+    /**
+     * `upgrader_post_install`, after the install record was written: restore activation, probe, decide.
+     *
+     * @param (\Closure(string): void)|null $say A line on core's update screen.
+     */
+    public function after(string $key, ?\Closure $say = null): void
     {
         $entry = $this->pending->get($key);
         if (null === $entry) {
@@ -153,7 +164,10 @@ final class Verifier
         if (PackageType::Plugin === $type) {
             $this->restoreActivation($key, true === ($entry['active'] ?? false), true === ($entry['network'] ?? false));
         }
-        $this->decide($key, $entry, $this->probe->probe($key, $type));
+        if (null !== $say) {
+            $say(__('Checking that the site works with the new version…', 'pc-theme-release'));
+        }
+        $this->decide($key, $entry, $this->probe->probe($key, $type), $say);
     }
 
     /**
@@ -384,9 +398,12 @@ final class Verifier
     /**
      * @param array<string, mixed> $entry
      * @param array{state: string, detail: string, skipped: int} $verdict
+     * @param (\Closure(string): void)|null $say A line on core's update screen (none when a later request decides).
      */
-    private function decide(string $key, array $entry, array $verdict): void
+    private function decide(string $key, array $entry, array $verdict, ?\Closure $say = null): void
     {
+        $say ??= static function (string $text): void {
+        };
         $mapping = $this->mappings->get($key);
         $type = $this->mappings->typeOf($key);
         $repo = null === $mapping ? '' : $mapping->repo->full();
@@ -398,7 +415,8 @@ final class Verifier
             $folder = $this->folderOf($key, $type);
             $restored = '' !== $folder && $this->putBack($key, $entry, $backup, $folder);
             if (! $restored && '' !== $folder) {
-                // The backup and the entry stay for the next try; nothing below may delete them.
+                // The backup and the entry stay; nothing below may delete them.
+                $say(__('Fatal error with the new version, and the previous version could not be put back. See ProCoders Release.', 'pc-theme-release'));
                 return;
             }
             if ($restored) {
@@ -411,20 +429,26 @@ final class Verifier
                 $this->log->add('auto_rollback', $repo, $tag, 0, trim($type->value . ' ' . $verdict['detail']));
                 $this->pending->remove($key);
                 UpdateTransient::refresh();
+                /* translators: %s: short error */
+                $say(sprintf(__('Fatal error with the new version (%s): the previous version was restored.', 'pc-theme-release'), $verdict['detail']));
                 return;
             }
         }
         if ('pass' === $verdict['state']) {
             $this->items->clearVerification($key);
+            $say(__('The site works with the new version.', 'pc-theme-release'));
         } elseif ('fatal' === $verdict['state'] && true === ($entry['baseline'] ?? false)) {
             // The site worked before and fails now, but no backup to restore (an FTP/SSH filesystem, spec D21, or a
             // copy that failed): the row says so and offers the manual rollback; nothing is restored. A site that
             // already failed before the update stays "not verified" (the fatal is not this version's).
             $this->items->setVerification($key, ItemStore::FATAL, $this->env->now(), $tag, $verdict['detail']);
             $this->log->add('fatal_no_rollback', $repo, $tag, 0, trim($type->value . ' ' . $verdict['detail']));
+            /* translators: %s: short error */
+            $say(sprintf(__('Fatal error with the new version (%s), and no backup to restore. Roll back in ProCoders Release.', 'pc-theme-release'), $verdict['detail']));
         } else {
             $this->items->setVerification($key, ItemStore::NOT_VERIFIED, $this->env->now(), $tag, '', $verdict['skipped']);
             $this->log->add('not_verified', $repo, $tag, 0, $type->value);
+            $say(__('Not verified: the check could not tell whether the site works. The new version stays.', 'pc-theme-release'));
         }
         FileTree::deleteBackup($backup);
         $this->pending->remove($key);

@@ -70,6 +70,13 @@ final class WpCoreUpgrader implements CoreUpgrader
         }
     }
 
+    public function feedback(mixed $upgrader, string $text): void
+    {
+        if ($upgrader instanceof \WP_Upgrader) {
+            $upgrader->skin->feedback(esc_html($text));
+        }
+    }
+
     public function releaseLock(): void
     {
         self::loadUpgrader();
