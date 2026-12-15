@@ -52,6 +52,19 @@ final class MappingRepository
     }
 
     /**
+     * The item as stored now, read past this request's option cache: what a write starts from. An update request
+     * reads the mappings when it starts and writes its record minutes later; a mapping added, moved or changed
+     * meanwhile by another request must not be written back as it was (fable review 2026-12-15 #2).
+     */
+    private function fresh(string $key): ?Mapping
+    {
+        $type = $this->typeOf($key);
+        $data = $this->storage->freshArray(self::option($type))[$key] ?? null;
+
+        return is_array($data) ? self::hydrate($key, $data, $type) : null;
+    }
+
+    /**
      * The type of the item a request names: its mapping's; a key no mapping holds (removed meanwhile) is judged by its
      * form, so a plugin key is never treated as a theme. The one place of this fallback (review 2, C6).
      */
@@ -120,7 +133,7 @@ final class MappingRepository
     /** Stores the repository's GitHub id (trust on first use); never overwrites one already stored. */
     public function setRepoId(string $key, int $repoId): void
     {
-        $mapping = $this->get($key);
+        $mapping = $this->fresh($key);
         if (null !== $mapping && null === $mapping->repoId) {
             $this->save($mapping->withRepoId($repoId));
         }
@@ -255,7 +268,7 @@ final class MappingRepository
      */
     public function saveBranches(string $key, BranchOverrides $branches): Mapping
     {
-        $mapping = $this->get($key) ?? throw new ValidationError('mapping_gone');
+        $mapping = $this->fresh($key) ?? throw new ValidationError('mapping_gone');
         $updated = $mapping->withBranches($branches);
         $this->save($updated);
 
@@ -265,7 +278,7 @@ final class MappingRepository
     public function save(Mapping $mapping): void
     {
         $option = self::option($mapping->type);
-        $raw = $this->storage->getArray($option);
+        $raw = $this->storage->freshArray($option);
         $raw[$mapping->key] = $mapping->toArray();
         $this->storage->set($option, $raw, false);
     }
@@ -273,7 +286,7 @@ final class MappingRepository
     /** Stores what was installed; a rollback also freezes the theme, an update or switch leaves it unfrozen. */
     public function recordInstall(string $key, InstallRecord $record, bool $frozen): void
     {
-        $mapping = $this->get($key);
+        $mapping = $this->fresh($key);
         if (null !== $mapping) {
             $this->save($mapping->withRecord($record, $frozen));
         }
@@ -285,7 +298,7 @@ final class MappingRepository
      */
     public function recordRefusal(string $key, VersionRefusal $refusal): bool
     {
-        $mapping = $this->get($key);
+        $mapping = $this->fresh($key);
         if (null === $mapping) {
             return false;
         }
@@ -311,7 +324,7 @@ final class MappingRepository
     /** After an automatic rollback (spec D9): the record and frozen flag exactly as they were before the run. */
     public function restore(string $key, ?InstallRecord $record, bool $frozen): void
     {
-        $mapping = $this->get($key);
+        $mapping = $this->fresh($key);
         if (null === $mapping) {
             return;
         }
@@ -320,7 +333,7 @@ final class MappingRepository
 
     public function setFrozen(string $key, bool $frozen): void
     {
-        $mapping = $this->get($key);
+        $mapping = $this->fresh($key);
         if (null !== $mapping) {
             $this->save($mapping->withFrozen($frozen));
         }
@@ -359,10 +372,10 @@ final class MappingRepository
     /** Removes the pair with its record and freeze flag; theme and plugin files are not touched. */
     public function remove(string $key): ?Mapping
     {
-        $mapping = $this->get($key);
+        $mapping = $this->fresh($key);
         $option = self::option(PackageType::ofKey($key));
-        $raw = $this->storage->get($option, []);
-        if (is_array($raw) && isset($raw[$key])) {
+        $raw = $this->storage->freshArray($option);
+        if (isset($raw[$key])) {
             unset($raw[$key]);
             $this->storage->set($option, $raw, false);
         }

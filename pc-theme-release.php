@@ -3,7 +3,7 @@
 /**
  * Plugin Name:       ProCoders Theme Release
  * Description:       Offers channel tags of private or public GitHub theme and plugin repositories as standard WordPress updates (staging or production), with webhook, rollback and freeze.
- * Version:           1.7.13
+ * Version:           1.7.14
  * Requires at least: 6.4
  * Requires PHP:      8.3
  * Author:            ProCoders
@@ -31,6 +31,68 @@ function pc_theme_release_missing_autoload_notice(): void
 
 if (! is_readable(__DIR__ . '/vendor/autoload.php')) {
     add_action('admin_notices', 'pc_theme_release_missing_autoload_notice');
+    return;
+}
+
+/**
+ * How many of the plugin's class files are missing: an update stopped while core copied the files leaves only part
+ * of them, and every request that needs a missing class then fails. The release's Composer class map lists each file.
+ */
+function pc_theme_release_missing_files(): int
+{
+    static $missing = null;
+    if (null !== $missing) {
+        return $missing;
+    }
+    $composer = __DIR__ . '/vendor/composer/';
+    $missing = 0;
+    // Composer's own files: without them vendor/autoload.php fails on every request (any checkout has them).
+    foreach (['autoload_real.php', 'autoload_static.php', 'ClassLoader.php'] as $file) {
+        if (! is_readable($composer . $file)) {
+            $missing++;
+        }
+    }
+    // Only a release build's map is the list of every file (Composer's --classmap-authoritative); a development
+    // checkout's map may name classes that were since moved.
+    if ($missing > 0 || ! str_contains((string) file_get_contents($composer . 'autoload_real.php'), 'setClassMapAuthoritative(true)')) {
+        return $missing;
+    }
+    try {
+        $classes = is_readable($composer . 'autoload_classmap.php') ? include $composer . 'autoload_classmap.php' : null;
+    } catch (\Throwable $error) {
+        // A map cut short by a stopped copy does not parse.
+        unset($error);
+        $classes = null;
+    }
+    if (! is_array($classes)) {
+        return ++$missing;
+    }
+    foreach ($classes as $class => $file) {
+        if (str_starts_with((string) $class, 'ProCoders\\ThemeRelease\\') && ! is_file((string) $file)) {
+            $missing++;
+        }
+    }
+
+    return $missing;
+}
+
+function pc_theme_release_incomplete_notice(): void
+{
+    if (! current_user_can('activate_plugins')) {
+        return;
+    }
+    echo '<div class="notice notice-error"><p>'
+        . esc_html(sprintf(
+            /* translators: %d: number of missing files. */
+            _n('ProCoders Release is not running: %d of its files is missing, probably because an update of the plugin was stopped while it copied files. Upload the release ZIP again (Plugins, Add New Plugin, Upload Plugin, then Replace current with uploaded). Its settings are kept.', 'ProCoders Release is not running: %d of its files are missing, probably because an update of the plugin was stopped while it copied files. Upload the release ZIP again (Plugins, Add New Plugin, Upload Plugin, then Replace current with uploaded). Its settings are kept.', pc_theme_release_missing_files(), 'pc-theme-release'),
+            pc_theme_release_missing_files()
+        ))
+        . '</p></div>';
+}
+
+if (pc_theme_release_missing_files() > 0) {
+    add_action('admin_notices', 'pc_theme_release_incomplete_notice');
+    add_action('network_admin_notices', 'pc_theme_release_incomplete_notice');
     return;
 }
 

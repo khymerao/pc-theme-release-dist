@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ProCoders\ThemeRelease\Modules\Update;
 
+use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\FileTree;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 
@@ -14,7 +16,7 @@ use ProCoders\ThemeRelease\Core\Support\PackageType;
  */
 final class WpCoreUpgrader implements CoreUpgrader
 {
-    private const int LOCK_TIMEOUT = 600;
+    private const int LOCK_TIMEOUT = Environment::RUN_SECONDS;
 
     public function upgrade(string $key, PackageType $type, string $title): bool|\WP_Error
     {
@@ -63,11 +65,7 @@ final class WpCoreUpgrader implements CoreUpgrader
 
     public function keepRunning(): void
     {
-        ignore_user_abort(true);
-        $limit = (int) ini_get('max_execution_time');
-        if (function_exists('set_time_limit') && 0 !== $limit && $limit < self::LOCK_TIMEOUT) {
-            set_time_limit(self::LOCK_TIMEOUT);
-        }
+        Environment::keepRunning();
     }
 
     public function feedback(mixed $upgrader, string $text): void
@@ -75,6 +73,12 @@ final class WpCoreUpgrader implements CoreUpgrader
         if ($upgrader instanceof \WP_Upgrader) {
             $upgrader->skin->feedback(esc_html($text));
         }
+    }
+
+    public function refreshLock(int $now): void
+    {
+        // The option core's create_lock() stores the lock's start time in.
+        update_option(Keys::LOCK . '.lock', $now);
     }
 
     public function releaseLock(): void
@@ -102,7 +106,7 @@ final class WpCoreUpgrader implements CoreUpgrader
 
     public function themeHeaders(string $styleCss): array
     {
-        $headers = get_file_data($styleCss, ['name' => 'Theme Name', 'text_domain' => 'Text Domain', 'version' => 'Version']);
+        $headers = get_file_data(FileTree::localPath($styleCss, self::fs()), ['name' => 'Theme Name', 'text_domain' => 'Text Domain', 'version' => 'Version']);
 
         return [
             'name' => (string) ($headers['name'] ?? ''),
@@ -113,7 +117,7 @@ final class WpCoreUpgrader implements CoreUpgrader
 
     public function pluginHeaders(string $mainFile): array
     {
-        $headers = get_file_data($mainFile, ['name' => 'Plugin Name', 'version' => 'Version']);
+        $headers = get_file_data(FileTree::localPath($mainFile, self::fs()), ['name' => 'Plugin Name', 'version' => 'Version']);
 
         return [
             'name' => (string) ($headers['name'] ?? ''),

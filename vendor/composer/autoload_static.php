@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit19b9f8210928148960990716bfba5cfe
+class ComposerStaticInit3e5c6f4aa90350137874f925629cba11
 {
     public static $prefixLengthsPsr4 = array (
         'P' =>
@@ -56,6 +56,7 @@ class ComposerStaticInit19b9f8210928148960990716bfba5cfe
         'ProCoders\\ThemeRelease\\Domain\\Package\\Themes' => __DIR__ . '/../..' . '/src/Domain/Package/Themes.php',
         'ProCoders\\ThemeRelease\\Domain\\Package\\VersionRefusal' => __DIR__ . '/../..' . '/src/Domain/Package/VersionRefusal.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\ChannelRelease' => __DIR__ . '/../..' . '/src/Domain/Release/ChannelRelease.php',
+        'ProCoders\\ThemeRelease\\Domain\\Release\\ChannelResolver' => __DIR__ . '/../..' . '/src/Domain/Release/ChannelResolver.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\Checker' => __DIR__ . '/../..' . '/src/Domain/Release/Checker.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\DeliveryCheck' => __DIR__ . '/../..' . '/src/Domain/Release/DeliveryCheck.php',
         'ProCoders\\ThemeRelease\\Domain\\Release\\DeliveryStatus' => __DIR__ . '/../..' . '/src/Domain/Release/DeliveryStatus.php',
@@ -67,6 +68,7 @@ class ComposerStaticInit19b9f8210928148960990716bfba5cfe
         'ProCoders\\ThemeRelease\\Domain\\Release\\UpdateTransient' => __DIR__ . '/../..' . '/src/Domain/Release/UpdateTransient.php',
         'ProCoders\\ThemeRelease\\Domain\\SelfUpdate\\Lookup' => __DIR__ . '/../..' . '/src/Domain/SelfUpdate/Lookup.php',
         'ProCoders\\ThemeRelease\\Domain\\SelfUpdate\\Source' => __DIR__ . '/../..' . '/src/Domain/SelfUpdate/Source.php',
+        'ProCoders\\ThemeRelease\\Domain\\Status\\DeliveryHealth' => __DIR__ . '/../..' . '/src/Domain/Status/DeliveryHealth.php',
         'ProCoders\\ThemeRelease\\Domain\\Status\\Health' => __DIR__ . '/../..' . '/src/Domain/Status/Health.php',
         'ProCoders\\ThemeRelease\\Domain\\Status\\HealthItem' => __DIR__ . '/../..' . '/src/Domain/Status/HealthItem.php',
         'ProCoders\\ThemeRelease\\Domain\\Status\\ItemStatus' => __DIR__ . '/../..' . '/src/Domain/Status/ItemStatus.php',
@@ -83,6 +85,7 @@ class ComposerStaticInit19b9f8210928148960990716bfba5cfe
         'ProCoders\\ThemeRelease\\Modules\\Admin\\PluginsListTable' => __DIR__ . '/../..' . '/src/Modules/Admin/PluginsListTable.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\PluginsTab' => __DIR__ . '/../..' . '/src/Modules/Admin/PluginsTab.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Screen' => __DIR__ . '/../..' . '/src/Modules/Admin/Screen.php',
+        'ProCoders\\ThemeRelease\\Modules\\Admin\\Summary' => __DIR__ . '/../..' . '/src/Modules/Admin/Summary.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\Tab' => __DIR__ . '/../..' . '/src/Modules/Admin/Tab.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\ThemeFolder' => __DIR__ . '/../..' . '/src/Modules/Admin/ThemeFolder.php',
         'ProCoders\\ThemeRelease\\Modules\\Admin\\ThemesListTable' => __DIR__ . '/../..' . '/src/Modules/Admin/ThemesListTable.php',
@@ -112,9 +115,9 @@ class ComposerStaticInit19b9f8210928148960990716bfba5cfe
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit19b9f8210928148960990716bfba5cfe::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit19b9f8210928148960990716bfba5cfe::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit19b9f8210928148960990716bfba5cfe::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit3e5c6f4aa90350137874f925629cba11::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit3e5c6f4aa90350137874f925629cba11::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit3e5c6f4aa90350137874f925629cba11::$classMap;
 
         }, null, ClassLoader::class);
     }

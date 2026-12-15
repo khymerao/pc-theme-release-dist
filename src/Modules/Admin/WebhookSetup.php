@@ -9,6 +9,7 @@ use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
+use ProCoders\ThemeRelease\Domain\Status\DeliveryHealth;
 use ProCoders\ThemeRelease\Domain\Status\Health;
 use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
 
@@ -89,7 +90,7 @@ final class WebhookSetup
     {
         $times = [];
         foreach ($statuses as $key => $status) {
-            $times[(string) $key] = $this->health->itemDelivery($status->mapping)[1];
+            $times[(string) $key] = $this->health->delivery()->itemDelivery($status->mapping)[1];
         }
 
         return $times;
@@ -142,7 +143,7 @@ final class WebhookSetup
         $waiting = __('Waiting for step 1: there is no working secret yet.', 'pc-theme-release');
         echo '<li><p><strong>' . esc_html__('Open GitHub', 'pc-theme-release') . '</strong></p>';
         if ($ready) {
-            echo '<p><a href="' . esc_url(Health::hooksPage($mapping->repo) . '/new') . '" target="_blank" rel="noopener">'
+            echo '<p><a href="' . esc_url(DeliveryHealth::hooksPage($mapping->repo) . '/new') . '" target="_blank" rel="noopener">'
                 . esc_html__('Open GitHub: Add webhook', 'pc-theme-release') . '<span aria-hidden="true"> ↗</span>'
                 . '<span class="screen-reader-text"> ' . esc_html__('(opens in a new tab)', 'pc-theme-release') . '</span></a></p>'
                 . '<p class="description">' . esc_html__('The repository\'s Settings → Webhooks → Add webhook page opens in a new tab; keep this one open.', 'pc-theme-release') . '</p>';
@@ -163,7 +164,7 @@ final class WebhookSetup
         // 4. Add it on GitHub.
         echo '<li><p><strong>' . esc_html__('Add the webhook', 'pc-theme-release') . '</strong></p>'
             . '<p>' . esc_html__('Keep Active ticked and press Add webhook at the bottom of GitHub\'s form. GitHub then sends a ping to this site; the Health & log tab shows whether its deliveries arrive.', 'pc-theme-release') . '</p>'
-            . (0 < $receivedAt ? '<p>' . esc_html(Screen::lastReceivedText($receivedAt)) . '.</p>' : '') . '</li>'
+            . (0 < $receivedAt ? '<p>' . esc_html(Summary::lastReceivedText($receivedAt)) . '.</p>' : '') . '</li>'
             . '</ol><p><a class="button" href="' . esc_url($tab->url()) . '">' . esc_html__('Close', 'pc-theme-release') . '</a></p></td></tr>';
         self::renderCopyScript();
     }

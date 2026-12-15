@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ProCoders\ThemeRelease\Modules\SelfUpdate;
 
+use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\FileTree;
 use ProCoders\ThemeRelease\Domain\SelfUpdate\Lookup;
 use ProCoders\ThemeRelease\Domain\SelfUpdate\Source;
 
@@ -204,7 +206,7 @@ final class Module
         $filesystem = $wp_filesystem instanceof \WP_Filesystem_Base ? $wp_filesystem : null;
         // $source is a path of $wp_filesystem (an FTP or SSH root); PHP's own file functions need the local one, as
         // core's check_package() translates it (review R2). move() and the return value keep the remote paths.
-        $local = self::localPath($dir, $filesystem);
+        $local = FileTree::localPath($dir, $filesystem);
         $main = $local . '/' . Source::MAIN_FILE;
         // The folder is there (the filesystem sees it) but PHP cannot read it: say so, not "no pc-theme-release.php".
         $seen = is_dir($local) || (! is_link($local) && null !== $filesystem && $filesystem->is_dir($dir));
@@ -240,6 +242,9 @@ final class Module
         if ('.' === $folder || '' === $folder) {
             return self::refuse(__('The installed ProCoders Release folder is unknown. Nothing was replaced.', 'pc-theme-release'));
         }
+        // From here core deletes the installed copy and copies this one: a proxy's timeout must not stop it half way,
+        // or the plugin is left with part of its files (each request then fails on the first missing class).
+        Environment::keepRunning();
         if ($dir === $target) {
             return $target . '/';
         }
@@ -248,18 +253,6 @@ final class Module
         }
 
         return $target . '/';
-    }
-
-    /** A path of the upgrader's filesystem as a local path: core's own translation (class-plugin-upgrader.php). */
-    private static function localPath(string $path, ?\WP_Filesystem_Base $filesystem): string
-    {
-        $contentDir = null === $filesystem ? false : $filesystem->wp_content_dir();
-        // Unknown: the path is used as is (the checks then refuse what PHP cannot read).
-        if (! is_string($contentDir) || '' === $contentDir) {
-            return $path;
-        }
-
-        return str_replace($contentDir, trailingslashit(WP_CONTENT_DIR), $path);
     }
 
     /**

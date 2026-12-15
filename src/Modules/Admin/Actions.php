@@ -23,6 +23,7 @@ use ProCoders\ThemeRelease\Domain\Release\SemVer;
 use ProCoders\ThemeRelease\Domain\Release\StateStore;
 use ProCoders\ThemeRelease\Domain\Release\StatusLog;
 use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
+use ProCoders\ThemeRelease\Domain\Status\DeliveryHealth;
 use ProCoders\ThemeRelease\Domain\Status\Health;
 use ProCoders\ThemeRelease\Domain\Status\Offers;
 use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
@@ -146,13 +147,13 @@ final class Actions
 
     /**
      * A webhook secret write that forgets the receive time of every repository whose verifying secret it changes
-     * (Health::rekey(), e2e notes review F1).
+     * (DeliveryHealth::rekey(), e2e notes review F1).
      *
      * @param \Closure(): MessageCode $change
      */
     private function rekeyed(\Closure $change): MessageCode
     {
-        return Health::rekey($this->secrets, $this->state, $this->mappings->all(), $change);
+        return DeliveryHealth::rekey($this->secrets, $this->state, $this->mappings->all(), $change);
     }
 
     /** @throws ValidationError */
@@ -325,6 +326,13 @@ final class Actions
      * @throws ValidationError
      */
     private function changeThemeFolder(string $from, string $to): MessageCode
+    {
+        // Under the install lock: an update that starts meanwhile would check and record the folder being moved.
+        return $this->installs->underLock(fn (): MessageCode => $this->moveThemeFolder($from, $to));
+    }
+
+    /** @throws ValidationError */
+    private function moveThemeFolder(string $from, string $to): MessageCode
     {
         $mapping = $this->mappings->requireMovable($from, $to);
         if (null !== $this->pending->get($from)) {

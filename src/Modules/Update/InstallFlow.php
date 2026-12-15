@@ -263,6 +263,27 @@ final class InstallFlow
         }
     }
 
+    /**
+     * Runs $work under the install lock, so no update, rollback or switch runs meanwhile (a change to what they are
+     * about, such as moving a theme's mapping to another folder).
+     *
+     * @template T
+     * @param \Closure(): T $work
+     * @return T
+     * @throws ValidationError When another run holds the lock.
+     */
+    public function underLock(\Closure $work): mixed
+    {
+        if (! $this->core->acquireLock()) {
+            throw new ValidationError('install_running');
+        }
+        try {
+            return $work();
+        } finally {
+            $this->core->releaseLock();
+        }
+    }
+
     /** @throws ValidationError When another run holds the lock. */
     private function install(string $stylesheet, ChannelRelease $target, InstallMode $mode): bool|\WP_Error
     {

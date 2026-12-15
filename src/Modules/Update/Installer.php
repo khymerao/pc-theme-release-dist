@@ -146,6 +146,8 @@ final class Installer
             // the site (CloudFront answers 504 after about 60 s) closes the browser's connection, and PHP would stop
             // at core's next progress line. Core set its own 300 s limit just before this filter; keepRunning() raises it.
             $this->core->keepRunning();
+            // A bulk run takes the lock once: each item starts its lifetime again, so it never ends mid-run.
+            $this->core->refreshLock($this->env->now());
             $this->verifier->before($key, $run, $this->say(...));
         }
     }

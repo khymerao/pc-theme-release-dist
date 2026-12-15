@@ -32,6 +32,28 @@ final class FileTree
         return $contentDir . '/' . self::BACKUP_DIR . '/' . self::BACKUP_PREFIX . basename($folder) . '-' . $now;
     }
 
+    /**
+     * A path of WordPress's filesystem (an FTP or SSH root) as a local path PHP's own file functions can read: core's
+     * own translation (class-plugin-upgrader.php). Unknown: the path as it is.
+     */
+    public static function localPath(string $path, ?\WP_Filesystem_Base $filesystem): string
+    {
+        $contentDir = null === $filesystem ? false : $filesystem->wp_content_dir();
+        if (! is_string($contentDir) || '' === $contentDir) {
+            return $path;
+        }
+
+        return str_replace($contentDir, trailingslashit(WP_CONTENT_DIR), $path);
+    }
+
+    /** When the backup was taken: the time its name ends with (backupPath()); 0 when the name has none. */
+    public static function takenAt(string $dir): int
+    {
+        $suffix = substr((string) strrchr(basename($dir), '-'), 1);
+
+        return ctype_digit($suffix) ? (int) $suffix : 0;
+    }
+
     /** Whether $dir is one of the plugin's backup folders (by its name). */
     public static function isBackup(string $dir): bool
     {

@@ -28,6 +28,12 @@ interface CoreUpgrader
     public function releaseLock(): void;
 
     /**
+     * Starts the held lock's lifetime again: a bulk run that installs several items may run longer than the lock
+     * lasts, and another request must not take it meanwhile (fable review 2026-12-15 #1).
+     */
+    public function refreshLock(int $now): void;
+
+    /**
      * Keeps this request running while files change: a closed browser connection (a proxy's timeout) no longer stops
      * PHP at its next output, and the time limit is raised to the lock's lifetime, never lowered (0, none, stays).
      */

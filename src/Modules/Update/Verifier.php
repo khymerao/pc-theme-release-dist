@@ -199,8 +199,9 @@ final class Verifier
 
     /**
      * Deletes the backups no pending check names (a worker killed after its backup but before its pending entry).
-     * Runs under the install lock, so no run is between those two steps now. Compared by name: an entry keeps its
-     * absolute path, and a site moved to another path still names its backup.
+     * Runs under the install lock; a backup younger than a run's lifetime is still left alone, in case its run is
+     * between those two steps (the baseline probe sits there). Compared by name: an entry keeps its absolute path, and
+     * a site moved to another path still names its backup.
      */
     private function sweepBackups(): void
     {
@@ -212,7 +213,7 @@ final class Verifier
         }
         $dirs = glob($this->contentDir . '/' . FileTree::BACKUP_DIR . '/' . FileTree::BACKUP_PREFIX . '*', GLOB_ONLYDIR);
         foreach (false === $dirs ? [] : $dirs as $dir) {
-            if (! isset($named[basename($dir)])) {
+            if (! isset($named[basename($dir)]) && $this->env->now() - FileTree::takenAt($dir) >= Environment::RUN_SECONDS) {
                 FileTree::deleteBackup($dir);
             }
         }
