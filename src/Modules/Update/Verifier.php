@@ -143,8 +143,9 @@ final class Verifier
     }
 
     /**
-     * A pending entry whose request died (no verdict after DEAD_AFTER seconds) is resolved on the next admin request:
-     * one probe; a fatal restores the backup, anything else is "not verified" (R3).
+     * A pending entry whose request died (no verdict after DEAD_AFTER seconds) is resolved on the next admin request.
+     * When core never finished installing the new files, the backup goes back. Otherwise one probe: a fatal restores
+     * the backup, anything else is "not verified" (R3).
      */
     public function resolveDead(): void
     {
@@ -154,9 +155,61 @@ final class Verifier
             if ($this->env->now() - $started < self::DEAD_AFTER) {
                 continue;
             }
+            if (! $this->finished($key, $entry) && $this->restoreUnfinished($key, $entry)) {
+                continue;
+            }
             $verdict = $this->probe->probe($key, $this->mappings->typeOf($key));
             $this->decide($key, $entry, 'pass' === $verdict['state'] ? ['state' => 'unknown', 'detail' => '', 'skipped' => 0] : $verdict);
         }
+    }
+
+    /**
+     * Whether the dead request got as far as core's `upgrader_post_install`: the install record names the entry's
+     * tag and was written after the entry started. Short of that, core had deleted the old folder and may have copied
+     * only part of the new one (a PHP worker stopped mid-copy).
+     *
+     * @param array<string, mixed> $entry
+     */
+    private function finished(string $key, array $entry): bool
+    {
+        $record = $this->mappings->get($key)?->record;
+        $started = is_int($entry['started'] ?? null) ? $entry['started'] : 0;
+
+        return null !== $record && $record->tag === ($entry['tag'] ?? null) && $record->installedAt >= $started;
+    }
+
+    /**
+     * Puts the backup of an update that never finished back, whatever the site answers now: the folder may be
+     * missing or half copied, and only the backup is known to be whole. The previous record, frozen flag and plugin
+     * activation stay; the tag is not marked failed (nothing is known against it), so it is offered again.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private function restoreUnfinished(string $key, array $entry): bool
+    {
+        $mapping = $this->mappings->get($key);
+        $backup = is_string($entry['backup'] ?? null) ? $entry['backup'] : '';
+        if (null === $mapping || '' === $backup || ! is_dir($backup)) {
+            return false;
+        }
+        $type = $this->mappings->typeOf($key);
+        $folder = $this->folderOf($key, $type);
+        if ('' === $folder || ! FileTree::replace($backup, $folder)) {
+            return false;
+        }
+        self::invalidateOpcache($folder);
+        $record = is_array($entry['record'] ?? null) ? InstallRecord::fromArray($entry['record']) : null;
+        $this->mappings->restore($key, $record, true === ($entry['frozen'] ?? false));
+        if (PackageType::Plugin === $type) {
+            $this->restoreActivation($key, true === ($entry['active'] ?? false), true === ($entry['network'] ?? false));
+        }
+        $tag = is_string($entry['tag'] ?? null) ? $entry['tag'] : '';
+        $this->items->setVerification($key, ItemStore::ROLLED_BACK, $this->env->now(), $tag, ItemStore::UNFINISHED);
+        $this->log->add('auto_rollback', $mapping->repo->full(), $tag, 0, $type->value . ' the update did not finish');
+        $this->pending->remove($key);
+        UpdateTransient::refresh();
+
+        return true;
     }
 
     /**

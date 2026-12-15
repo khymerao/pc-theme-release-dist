@@ -443,6 +443,10 @@ final readonly class ItemStatus
         if (null === $verification) {
             return null;
         }
+        if (ItemStore::ROLLED_BACK === $verification['state'] && ItemStore::UNFINISHED === $verification['detail']) {
+            /* translators: %s: tag */
+            return sprintf(__('Automatically rolled back: the update to %s did not finish (the server stopped it while copying files). The previous version was restored. Update again.', 'pc-theme-release'), $verification['tag']);
+        }
         if (ItemStore::ROLLED_BACK === $verification['state']) {
             /* translators: 1: tag, 2: short error, e.g. "E_ERROR in acme.php" */
             return sprintf(__('Automatically rolled back: %1$s caused a fatal error (%2$s). The previous version was restored; database changes it made remain.', 'pc-theme-release'), $verification['tag'], $verification['detail']);

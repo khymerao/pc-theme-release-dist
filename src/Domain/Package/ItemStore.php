@@ -24,6 +24,8 @@ final class ItemStore
 {
     public const string NOT_VERIFIED = 'not_verified';
     public const string ROLLED_BACK = 'rolled_back';
+    /** The detail of a ROLLED_BACK verification whose update never finished copying its files. */
+    public const string UNFINISHED = 'unfinished';
     /** "Check again" after the update found a fatal: no backup is left, the row offers a manual rollback (R11). */
     public const string FATAL = 'fatal';
 

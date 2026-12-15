@@ -143,7 +143,7 @@ enum MessageCode: string
             self::SwitchTargetChanged => __('Error: the newest tag of this channel changed since you reviewed it. Review it again. Nothing was installed.', 'pc-theme-release'),
             self::SwitchNotNeeded => __('Error: the installed tag already belongs to this channel, or this channel has no tag to install. Nothing was installed.', 'pc-theme-release'),
             self::ItemFrozen => __('Error: the theme is frozen. Unfreeze it first. Nothing was installed.', 'pc-theme-release'),
-            self::InstallRunning => __('Error: another update or rollback is running. Try again in a minute.', 'pc-theme-release'),
+            self::InstallRunning => __('Error: another update or rollback is still running, or one was stopped before it finished (its lock ends 10 minutes after it started). Wait a few minutes, reload this page, then try again.', 'pc-theme-release'),
             self::FileModsDisallowed => __('Error: file modifications are disabled on this site (DISALLOW_FILE_MODS).', 'pc-theme-release'),
             self::HostChanged => __('Error: the site address changed. Confirm this site first (top of the screen).', 'pc-theme-release'),
             self::ItemSecretGenerated => self::secretGeneratedText(PackageType::Theme),

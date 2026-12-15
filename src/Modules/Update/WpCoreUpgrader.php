@@ -57,7 +57,19 @@ final class WpCoreUpgrader implements CoreUpgrader
     {
         self::loadUpgrader();
 
-        return \WP_Upgrader::create_lock(Keys::LOCK, self::LOCK_TIMEOUT);
+        if (! \WP_Upgrader::create_lock(Keys::LOCK, self::LOCK_TIMEOUT)) {
+            return false;
+        }
+        // An update, rollback or restore must finish once it started: a proxy in front of the site (CloudFront answers
+        // 504 after about 60 s) closes the browser's connection, and PHP would then stop at core's next progress line,
+        // in the middle of copying the new files over the deleted old ones. As core's own updater does, the time
+        // limit is raised to the lock's lifetime.
+        ignore_user_abort(true);
+        if (function_exists('set_time_limit')) {
+            set_time_limit(self::LOCK_TIMEOUT);
+        }
+
+        return true;
     }
 
     public function releaseLock(): void

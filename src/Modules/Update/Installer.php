@@ -220,7 +220,7 @@ final class Installer
         // never reach upgrader_process_complete, so the release on shutdown is registered here, before any refusal.
         if (InstallMode::Update === $run['mode'] && ! $this->holdsLock) {
             if (! $this->core->acquireLock()) {
-                return new \WP_Error('pc_theme_release_locked', __('Another theme update or rollback is running. Try again in a minute.', 'pc-theme-release'));
+                return new \WP_Error('pc_theme_release_locked', __('Another update or rollback is still running, or one was stopped before it finished (its lock ends 10 minutes after it started). Wait a few minutes, reload this page, then try again.', 'pc-theme-release'));
             }
             $this->holdsLock = true;
             add_action('shutdown', [$this, 'releaseLock'], 10, 0);
