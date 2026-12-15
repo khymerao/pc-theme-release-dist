@@ -210,15 +210,17 @@ final class Module
         $storage->purgeTransients(Keys::PREFIX);
     }
 
-    /** The verifier's own backup folders under wp-content/upgrade (never the plugins' or themes' files). */
+    /**
+     * The verifier's own backup folders, in wp-content/pc-release-backups and where 1.7.8 and earlier kept them
+     * (wp-content/upgrade); never the plugins' or themes' files.
+     */
     private static function deleteBackups(): void
     {
-        $dirs = glob(WP_CONTENT_DIR . '/upgrade/' . FileTree::BACKUP_PREFIX . '*', GLOB_ONLYDIR);
-        if (false === $dirs) {
-            return;
-        }
-        foreach ($dirs as $dir) {
-            FileTree::deleteBackup($dir);
+        foreach ([FileTree::BACKUP_DIR, FileTree::LEGACY_BACKUP_DIR] as $folder) {
+            $dirs = glob(WP_CONTENT_DIR . '/' . $folder . '/' . FileTree::BACKUP_PREFIX . '*', GLOB_ONLYDIR);
+            foreach (false === $dirs ? [] : $dirs as $dir) {
+                FileTree::deleteBackup($dir);
+            }
         }
     }
 

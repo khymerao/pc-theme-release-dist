@@ -26,6 +26,8 @@ final class ItemStore
     public const string ROLLED_BACK = 'rolled_back';
     /** The detail of a ROLLED_BACK verification whose update never finished copying its files. */
     public const string UNFINISHED = 'unfinished';
+    /** The detail prefix of a FATAL verification whose backup could not be put back (`restore_failed:<backup path>`). */
+    public const string RESTORE_FAILED = 'restore_failed';
     /** "Check again" after the update found a fatal: no backup is left, the row offers a manual rollback (R11). */
     public const string FATAL = 'fatal';
 

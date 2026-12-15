@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ProCoders\ThemeRelease\Modules\Update;
 
+use ProCoders\ThemeRelease\Core\Support\FileTree;
 use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
 use ProCoders\ThemeRelease\Core\Support\Environment;
@@ -40,7 +41,7 @@ final class Module
         GitHubClient $github,
         Themes $themes,
         private readonly StatusLog $log,
-        Environment $env,
+        private readonly Environment $env,
         Checker $checker,
         CoreUpgrader $core,
         private readonly Plugins $plugins,
@@ -90,6 +91,9 @@ final class Module
         if (is_admin()) {
             add_action('admin_init', [self::class, 'onAdminInitVerify'], 20, 0);
         }
+        // Before the active theme's code loads, on any request: a theme left half copied by a killed update fails every
+        // request, the admin and cron included. One stat while no backup is kept (FileTree::anyBackup()).
+        add_action('setup_theme', [self::class, 'onSetupTheme'], 1, 0);
         // From cron too, so a dead check is resolved without anyone opening the admin (review F2).
         add_action(\ProCoders\ThemeRelease\Core\Support\Keys::CRON_HOOK, [self::class, 'onCronVerify'], 20, 0);
         // A core update holds the upgrader lock from the download until the whole run ends (audit S6).
@@ -262,16 +266,42 @@ final class Module
      */
     public static function onAdminInitVerify(): void
     {
-        if (! self::pendingExists() || ! self::mayResolve()) {
+        if (! self::pendingExists() || ! self::mayResolve() || ! self::instance()->pendingDue(false)) {
             return;
         }
         self::instance()->resolveDead();
     }
 
+    /**
+     * `setup_theme`: puts back the backup of an update whose request died while it copied files, before the theme
+     * loads. Only on the main site, whose options hold the pending checks of the network's updates.
+     */
+    public static function onSetupTheme(): void
+    {
+        if (! FileTree::anyBackup(WP_CONTENT_DIR) || ! is_main_site() || ! self::pendingExists() || ! self::instance()->pendingDue(true)) {
+            return;
+        }
+        self::instance()->restoreEarly();
+    }
+
+    /** restoreDeadUnfinished() under the install lock, like resolveDead(). */
+    public function restoreEarly(): void
+    {
+        if (! $this->core->acquireLock()) {
+            return;
+        }
+        try {
+            $this->verifier->restoreDeadUnfinished();
+        } finally {
+            $this->core->releaseLock();
+        }
+    }
+
     /** The scheduled check (cron): the same, without a user. */
     public static function onCronVerify(): void
     {
-        if (self::pendingExists()) {
+        // Also when only a backup is left: resolveDead() deletes the backups no pending check names.
+        if (FileTree::anyBackup(WP_CONTENT_DIR) || (self::pendingExists() && self::instance()->pendingDue(false))) {
             self::instance()->resolveDead();
         }
     }
@@ -292,6 +322,34 @@ final class Module
         }
     }
 
+    /**
+     * Whether a pending check may be resolved now: one not waiting for a restore's next try (Verifier::putBack()).
+     * With $restorable, only one setup_theme can act on: dead by its age, with a backup to put back.
+     */
+    private function pendingDue(bool $restorable): bool
+    {
+        $pending = get_option(\ProCoders\ThemeRelease\Core\Support\Keys::PENDING, []);
+        if (! is_array($pending)) {
+            return false;
+        }
+        $now = $this->env->now();
+        foreach ($pending as $entry) {
+            if (! is_array($entry) || $now < (is_int($entry['retry_at'] ?? null) ? $entry['retry_at'] : 0)) {
+                continue;
+            }
+            if (! $restorable) {
+                return true;
+            }
+            $started = is_int($entry['started'] ?? null) ? $entry['started'] : 0;
+            if ('' !== ($entry['backup'] ?? '') && $now - $started >= Verifier::DEAD_AFTER) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** The plugin's capability rule for updates: a super admin on a network; update_themes or update_plugins. */
     private static function pendingExists(): bool
     {
         $pending = get_option(\ProCoders\ThemeRelease\Core\Support\Keys::PENDING, []);
@@ -299,7 +357,6 @@ final class Module
         return is_array($pending) && [] !== $pending;
     }
 
-    /** The plugin's capability rule for updates: a super admin on a network; update_themes or update_plugins. */
     private static function mayResolve(): bool
     {
         if (is_multisite() && ! is_super_admin()) {

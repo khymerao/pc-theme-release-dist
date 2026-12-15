@@ -143,7 +143,8 @@ The plugin's **Webhook setup…** link is under its repository in the **Plugins*
 **Delete secret** there returns the item to the shared secret. **Add theme**, **Add plugin** and **Check now** sit beside the page heading on **Themes & Plugins**. Above the two tables, the ProCoders Release summary shows four areas: the site channel, the GitHub token, Health and webhook delivery, each with its fix link. It is the only part of the screen with its own look: one small bundled stylesheet (`assets/summary.css`) and the ProCoders logo, loaded on that view only, with nothing fetched from outside the site.
 
 **Automatic rollback.** Before a mapped plugin (or the active theme) is updated, rolled back or switched,
-ProCoders Release copies the installed folder into `wp-content/upgrade/pc-release-backup-…` and loads the front
+ProCoders Release copies the installed folder into `wp-content/pc-release-backups/pc-release-backup-…` (its own folder:
+core empties `wp-content/upgrade` whenever it unpacks a package) and loads the front
 page (and, in an admin request, wp-admin) through WordPress's own error check. If the new version causes a fatal
 error, the files are restored automatically, the previous activation, recorded tag and frozen flag stay, and the
 failed tag is not offered again until it moves or a newer tag appears ("Offer again" in the row, theme or plugin, clears this; "Check again" appears on a row whose post-update check did not pass). The
@@ -152,6 +153,9 @@ answer, a redirect, another host, more than 60 seconds), the new version stays a
 With an FTP or SSH filesystem (WordPress asks for FTP/SSH credentials, or `FS_METHOD` is not `direct`) no backup is
 taken, so there is no automatic rollback: the check after the update still runs, a fatal error is shown in the row with
 "Check again" and the manual **Change version** link, and Health & log (and Site Health) say that automatic rollback is off.
+An update the server stopped while it copied files (a killed PHP worker) is put back from the backup once its lock
+expires (10 minutes), on the next request of any visitor, before the theme loads; a restore that cannot write the files
+keeps the backup and the folder as they are, says where the backup is, and is tried again every hour (five times).
 
 **Downgrade.** Going back to a release of ProCoders Release older than this one is not supported once a plugin is
 mapped: older releases ignore the plugin settings but keep them.

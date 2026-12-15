@@ -451,6 +451,14 @@ final readonly class ItemStatus
             /* translators: 1: tag, 2: short error, e.g. "E_ERROR in acme.php" */
             return sprintf(__('Automatically rolled back: %1$s caused a fatal error (%2$s). The previous version was restored; database changes it made remain.', 'pc-theme-release'), $verification['tag'], $verification['detail']);
         }
+        if (ItemStore::FATAL === $verification['state'] && str_starts_with($verification['detail'], ItemStore::RESTORE_FAILED . ':')) {
+            /* translators: 1: tag, 2: folder of the kept backup */
+            return sprintf(__('Error: the update to %1$s needs the previous version back, but it could not be put back automatically (the files could not be written). It is tried again every hour, five times; its copy is kept in %2$s. Roll back to an earlier version, or update again.', 'pc-theme-release'), $verification['tag'], substr($verification['detail'], strlen(ItemStore::RESTORE_FAILED) + 1));
+        }
+        if (ItemStore::NOT_VERIFIED === $verification['state'] && ItemStore::UNFINISHED === $verification['detail']) {
+            /* translators: %s: tag */
+            return sprintf(__('Not verified: the update to %s did not finish (the server stopped it while copying files) and no backup could be taken on this filesystem, so its files may be incomplete. Update again.', 'pc-theme-release'), $verification['tag']);
+        }
         if (ItemStore::FATAL === $verification['state']) {
             /* translators: %s: short error */
             return sprintf(__('Error: the check found a fatal error with this version (%s) and there was no backup to restore it automatically. Roll back to an earlier version.', 'pc-theme-release'), $verification['detail']);
