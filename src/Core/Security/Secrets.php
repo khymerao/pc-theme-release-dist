@@ -180,6 +180,34 @@ final class Secrets
             throw new ValidationError('secret_in_constant');
         }
         $secret = bin2hex(random_bytes(32));
+        $this->storeItemSecret($key, $repo, $secret);
+
+        return $secret;
+    }
+
+    /**
+     * The item's own secret, to carry it to another key (a theme moved to another folder): null when it has none. One
+     * that cannot be decrypted here is refused, never dropped.
+     *
+     * @throws ValidationError item_secret_unreadable
+     */
+    public function itemSecretToMove(string $key, string $repo): ?string
+    {
+        $state = $this->itemSecretState($key, $repo);
+        if (SecretSource::Undecryptable === $state) {
+            throw new ValidationError('item_secret_unreadable');
+        }
+
+        return SecretSource::Database === $state ? $this->themePlain($key, $repo) : null;
+    }
+
+    /**
+     * Stores $secret as the item's own secret, bound to the item and its repository; any previous one is replaced.
+     *
+     * @throws ValidationError weak_salts
+     */
+    public function storeItemSecret(string $key, string $repo, string $secret): void
+    {
         $cipher = $this->vault->encrypt($secret, SecretKind::WebhookSecret, self::itemScope($key, $repo));
         if (null === $cipher) {
             throw new ValidationError('weak_salts');
@@ -187,7 +215,7 @@ final class Secrets
         if (PackageType::Plugin === PackageType::ofKey($key)) {
             $this->storage->putEntry(Keys::PLUGIN_SECRETS, $key, $cipher);
 
-            return $secret;
+            return;
         }
         // Read fresh: another request may have written another theme's secret meanwhile.
         $stored = $this->storage->freshArray(Keys::SECRETS);
@@ -195,8 +223,6 @@ final class Secrets
         $themes[$key] = $cipher;
         $stored[self::THEMES] = $themes;
         $this->write($stored);
-
-        return $secret;
     }
 
     public function deleteItemSecret(string $key): void

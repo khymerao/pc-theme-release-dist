@@ -24,6 +24,8 @@ final class ThemesListTable extends \WP_List_Table
     /** Stylesheet of the theme whose inline row is open ('' when none) and the row's mode. */
     private readonly string $editing;
     private readonly string $editMode;
+    /** @var array<string, string>|null */
+    private ?array $folderChoices = null;
 
     /**
      * @param array<string, ItemStatus> $statuses Keyed by stylesheet.
@@ -39,6 +41,7 @@ final class ThemesListTable extends \WP_List_Table
      * @param bool                       $confirm  The display-only `confirm=1`: the panel asks to confirm replacing the secret.
      * @param string                     $branches The item whose branch edit view is open (`branches` arg, or a refused save).
      * @param Settings                   $settings The site's branches, named by the branch fields.
+     * @param string                     $folder   The theme whose Theme folder view is open (`folder` arg, or a refused move).
      */
     public function __construct(
         private readonly array $statuses,
@@ -57,10 +60,16 @@ final class ThemesListTable extends \WP_List_Table
         private readonly bool $confirm,
         string $branches,
         private readonly Settings $settings,
+        string $folder = '',
     ) {
         parent::__construct(['plural' => 'pctr-themes', 'singular' => 'pctr-theme', 'ajax' => false]);
-        // The same rule as the Plugins table (ItemCells::openRow(), fable review 3 #4).
-        [$this->editing, $this->editMode] = ItemCells::openRow($statuses, $installsAllowed, $webhookLinks, $shown, $edit, $mode, $webhook, $token, $branches);
+        // The same rule as the Plugins table (ItemCells::openRow(), fable review 3 #4); Theme folder is themes only and
+        // opens when no other view is.
+        [$editing, $mode] = ItemCells::openRow($statuses, $installsAllowed, $webhookLinks, $shown, $edit, $mode, $webhook, $token, $branches);
+        if ('' === $editing && isset($statuses[$folder])) {
+            [$editing, $mode] = [$folder, ThemeFolder::ARG];
+        }
+        [$this->editing, $this->editMode] = [$editing, $mode];
     }
 
     /** @return array<string, string> */
@@ -101,13 +110,25 @@ final class ThemesListTable extends \WP_List_Table
             return;
         }
         $key = $item->mapping->key;
+        if (ThemeFolder::ARG === $this->editMode) {
+            ThemeFolder::renderRow(Tab::Themes, $item->mapping, $this->name($item), $this->get_column_count(), $this->folderChoices(), Screen::query('pctr_' . ThemeFolder::FIELD));
+            return;
+        }
         $shown = $key === $this->shown[0] ? $this->shown[1] : '';
         ItemCells::renderOpenRow(Tab::Themes, $this->editMode, $item, $this->name($item), $this->get_column_count(), $this->tokens, $this->settings, $this->webhookStates[$key] ?? WebhookSetup::SECRET_NONE, $shown, $this->confirm, $this->received[$key] ?? 0);
     }
 
     public function column_theme(ItemStatus $status): string
     {
-        return ItemCells::nameCell($status, $this->name($status)) . ItemCells::actionForms($status);
+        $folder = [] === $this->folderChoices() ? '' : View::note(ThemeFolder::link(Tab::Themes, $status->mapping->key, $this->name($status)));
+
+        return ItemCells::nameCell($status, $this->name($status)) . $folder . ItemCells::actionForms($status);
+    }
+
+    /** @return array<string, string> The installed theme folders no mapping holds (ThemeFolder::choices()). */
+    private function folderChoices(): array
+    {
+        return $this->folderChoices ??= ThemeFolder::choices($this->themes->installed(), $this->statuses);
     }
 
     public function column_repository(ItemStatus $status): string

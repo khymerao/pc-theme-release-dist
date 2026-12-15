@@ -69,6 +69,7 @@ return array(
     'ProCoders\\ThemeRelease\\Modules\\Admin\\PluginsTab' => $baseDir . '/src/Modules/Admin/PluginsTab.php',
     'ProCoders\\ThemeRelease\\Modules\\Admin\\Screen' => $baseDir . '/src/Modules/Admin/Screen.php',
     'ProCoders\\ThemeRelease\\Modules\\Admin\\Tab' => $baseDir . '/src/Modules/Admin/Tab.php',
+    'ProCoders\\ThemeRelease\\Modules\\Admin\\ThemeFolder' => $baseDir . '/src/Modules/Admin/ThemeFolder.php',
     'ProCoders\\ThemeRelease\\Modules\\Admin\\ThemesListTable' => $baseDir . '/src/Modules/Admin/ThemesListTable.php',
     'ProCoders\\ThemeRelease\\Modules\\Admin\\ThemesTab' => $baseDir . '/src/Modules/Admin/ThemesTab.php',
     'ProCoders\\ThemeRelease\\Modules\\Admin\\TokenSetup' => $baseDir . '/src/Modules/Admin/TokenSetup.php',

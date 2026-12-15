@@ -11,6 +11,7 @@ use ProCoders\ThemeRelease\Core\Security\SecretKind;
 use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Security\TokenRef;
+use ProCoders\ThemeRelease\Core\Support\ValidationError;
 use ProCoders\ThemeRelease\Domain\Package\ItemStore;
 use ProCoders\ThemeRelease\Domain\Package\Mapping;
 
@@ -74,12 +75,42 @@ final class Tokens
      * Saves the item's own token (bound to the item, its repository and this host) and flags the item, so it never
      * falls back to the shared token (D5). The value is validated as a fine-grained token first.
      *
-     * @throws \ProCoders\ThemeRelease\Core\Support\ValidationError
+     * @throws ValidationError
      */
     public function saveOwn(Mapping $mapping, string $value): void
     {
         $this->tokens->save($mapping->key, $mapping->repo->full(), $this->site->currentHost(), $value);
         $this->items->setOwnToken($mapping->key, true);
+    }
+
+    /**
+     * The item's own token, to carry it to another key (a theme moved to another folder): null when none is stored. A
+     * stored one that cannot be decrypted here (salts or site address changed) is refused, never dropped.
+     *
+     * @throws ValidationError item_token_unreadable
+     */
+    public function ownToMove(Mapping $mapping): ?string
+    {
+        $host = $this->site->currentHost();
+        $state = $this->tokens->state($mapping->key, $mapping->repo->full(), $host);
+        if (SecretSource::Undecryptable === $state) {
+            throw new ValidationError('item_token_unreadable');
+        }
+
+        return SecretSource::Database === $state ? $this->tokens->value($mapping->key, $mapping->repo->full(), $host) : null;
+    }
+
+    /**
+     * Gives the new key the carried token and flag (ownToMove()), without validating the token again.
+     *
+     * @throws ValidationError weak_salts
+     */
+    public function adoptOwn(string $key, string $repo, ?string $value, bool $flagged): void
+    {
+        if (null !== $value) {
+            $this->tokens->store($key, $repo, $this->site->currentHost(), $value);
+        }
+        $this->items->setOwnToken($key, $flagged);
     }
 
     /** Removes the item's own token and its flag: the item uses the shared token again. */

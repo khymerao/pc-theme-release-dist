@@ -624,6 +624,11 @@ final class Installer
     /** @param array{name: string, text_domain: string, version: string} $headers */
     private function identifies(array $headers, string $stylesheet): bool
     {
+        // A damaged install (an update stopped mid-copy) has no headers to compare: the package of the mapped
+        // repository (pinned by its GitHub id) repairs it when it names a theme at all.
+        if ($this->themes->damaged($stylesheet)) {
+            return '' !== trim($headers['name']);
+        }
         $domain = $this->themes->textDomain($stylesheet);
         $name = $this->themes->name($stylesheet);
 

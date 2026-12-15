@@ -35,6 +35,28 @@ final class Themes
         return (string) wp_get_theme($stylesheet)->get('Name');
     }
 
+    /**
+     * Whether the theme's folder is on disk but its style.css is missing or has no Theme Name: an update that was
+     * stopped while copying leaves it so, and WordPress then reports the folder name as the theme's name.
+     */
+    public function damaged(string $stylesheet): bool
+    {
+        if ('' === $stylesheet) {
+            return false;
+        }
+        $dir = get_theme_root($stylesheet) . '/' . $stylesheet;
+        if (! is_dir($dir)) {
+            return false;
+        }
+        $file = $dir . '/style.css';
+        if (! is_readable($file)) {
+            return true;
+        }
+        $data = get_file_data($file, ['name' => 'Theme Name']);
+
+        return '' === trim((string) ($data['name'] ?? ''));
+    }
+
     public function textDomain(string $stylesheet): string
     {
         return (string) wp_get_theme($stylesheet)->get('TextDomain');

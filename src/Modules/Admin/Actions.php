@@ -92,6 +92,10 @@ final class Actions
             }
             Module::redirect(MessageCode::fromReason($error->reason), $tab, $keep, $action->errorView());
         }
+        if (Action::ChangeThemeFolder === $action) {
+            // The theme is now managed in the folder it moved to: the answer is about that one.
+            $context = [Action::ITEM_CONTEXT_KEY => $input->text(ThemeFolder::FIELD)];
+        }
         Module::redirect($code, $tab, $context);
     }
 
@@ -120,6 +124,7 @@ final class Actions
             Action::CheckAgain => $this->checkAgain($input->item()),
             Action::DeleteItemSecret => $this->rekeyed(fn (): MessageCode => $this->deleteItemSecret($input->item())),
             Action::SaveItemBranches => $this->saveItemBranches($input->item(), $input),
+            Action::ChangeThemeFolder => $this->changeThemeFolder($input->item(), $input->text(ThemeFolder::FIELD)),
             default => throw new \LogicException('Not an admin-post action: ' . $action->value),
         };
     }
@@ -307,6 +312,41 @@ final class Actions
         UpdateTransient::refresh();
 
         return MessageCode::ItemBranchesSaved;
+    }
+
+    /**
+     * Theme folder (owner, 2026-12-15): moves a managed theme to another installed theme folder with its repository,
+     * own token, webhook secret and branches. Everything is read first and a value that cannot be carried (encrypted
+     * for another site address or salts) refuses the move, so nothing is lost. Then the new folder's token and secret
+     * are written, the mapping moves in one write (the repository is never unmapped, a webhook in between is still
+     * accepted), and only then is the old folder's data forgotten. The repository's state stays: it is the same
+     * repository.
+     *
+     * @throws ValidationError
+     */
+    private function changeThemeFolder(string $from, string $to): MessageCode
+    {
+        $mapping = $this->mappings->requireMovable($from, $to);
+        if (null !== $this->pending->get($from)) {
+            throw new ValidationError('theme_folder_pending');
+        }
+        $repo = $mapping->repo->full();
+        $flagged = $this->tokens->usesOwn($from);
+        $token = $this->tokens->ownToMove($mapping);
+        $secret = $this->secrets->itemSecretToMove($from, $repo);
+        $this->tokens->adoptOwn($to, $repo, $token, $flagged);
+        if (null !== $secret) {
+            $this->secrets->storeItemSecret($to, $repo, $secret);
+        }
+        $moved = $this->mappings->moveTheme($from, $to);
+        $this->forgetItem($from);
+        $this->log->add('theme_folder_changed', $repo, '', 0, 'from ' . $from . ' to ' . $to);
+        if ($this->site->isOperational()) {
+            $this->checker->checkRepo($moved->repo, 'theme_folder_changed');
+        }
+        UpdateTransient::refresh();
+
+        return MessageCode::ThemeFolderChanged;
     }
 
     /** @throws ValidationError */

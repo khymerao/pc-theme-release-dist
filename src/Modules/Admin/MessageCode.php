@@ -76,6 +76,10 @@ enum MessageCode: string
     case CheckedAgainUnknown = 'checked_again_unknown';
     case NetworkActivationRequired = 'network_activation_required';
     case ItemBranchesSaved = 'item_branches_saved';
+    case ThemeFolderChanged = 'theme_folder_changed';
+    case ThemeFolderPending = 'theme_folder_pending';
+    case ItemTokenUnreadable = 'item_token_unreadable';
+    case ItemSecretUnreadable = 'item_secret_unreadable';
     case Failed = 'failed';
 
     public static function fromReason(string $reason): self
@@ -90,7 +94,7 @@ enum MessageCode: string
             self::WebhookSecretDeleted, self::Checked, self::MappingAdded, self::MappingAddedNoTags, self::MappingAddedNoChannelTag, self::MappingRemoved,
             self::TagSeeded, self::Unfrozen, self::HostConfirmed, self::ItemSecretGenerated,
             self::StrictVersionOn, self::StrictVersionOff,
-            self::PluginAdded, self::PluginAddedNoChannelTag, self::PluginInstalled, self::PluginRemoved, self::ItemTokenSaved, self::ItemBranchesSaved, self::ItemTokenDeleted, self::OfferedAgain, self::ItemSecretDeleted,
+            self::PluginAdded, self::PluginAddedNoChannelTag, self::PluginInstalled, self::PluginRemoved, self::ItemTokenSaved, self::ItemBranchesSaved, self::ThemeFolderChanged, self::ItemTokenDeleted, self::OfferedAgain, self::ItemSecretDeleted,
             self::CheckedAgainOk,
         ], true);
     }
@@ -171,6 +175,10 @@ enum MessageCode: string
             self::CheckedAgainFatal => __('Error: checked again, the site shows a fatal error with the installed version. Roll back to an earlier version.', 'pc-theme-release'),
             self::CheckedAgainUnknown => __('Checked again: the check still could not tell whether the site works. The row stays "Not verified".', 'pc-theme-release'),
             self::ItemBranchesSaved => __('Branches saved. Only tags in the branch of this site\'s channel are offered.', 'pc-theme-release'),
+            self::ThemeFolderChanged => __('Theme folder changed. The repository, its own token, its webhook secret and its branches moved with it; nothing changes on GitHub. Pick the tag that is installed in this folder.', 'pc-theme-release'),
+            self::ThemeFolderPending => __('Error: an update of this theme is still being checked. Wait a few minutes, reload this page, then try again. Nothing was changed.', 'pc-theme-release'),
+            self::ItemTokenUnreadable => __('Error: the own token of this theme cannot be read here (the site address or the keys in wp-config.php changed), so it cannot move. Enter the token again or remove it first. Nothing was changed.', 'pc-theme-release'),
+            self::ItemSecretUnreadable => __('Error: the webhook secret of this theme cannot be read here (the keys in wp-config.php changed), so it cannot move. Generate a new one first. Nothing was changed.', 'pc-theme-release'),
             self::NetworkActivationRequired => __('Error: on a multisite network ProCoders Release must be network-activated to manage plugins.', 'pc-theme-release'),
             default => __('Error: the action failed.', 'pc-theme-release'),
         };

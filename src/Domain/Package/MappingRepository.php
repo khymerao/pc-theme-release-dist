@@ -207,6 +207,48 @@ final class MappingRepository
     }
 
     /**
+     * Whether a managed theme can move to another installed theme folder (moveTheme()): it is still managed, the
+     * target is another installed theme that no mapping holds.
+     *
+     * @throws ValidationError mapping_gone, theme_not_installed, theme_already_mapped
+     */
+    public function requireMovable(string $from, string $to): Mapping
+    {
+        $mapping = $this->get($from);
+        if (null === $mapping || PackageType::Theme !== $mapping->type) {
+            throw new ValidationError('mapping_gone');
+        }
+        if (! self::isSafeStylesheet($to) || ! array_key_exists($to, $this->themes->installed())) {
+            throw new ValidationError('theme_not_installed');
+        }
+        if ($from === $to || null !== $this->get($to)) {
+            throw new ValidationError('theme_already_mapped');
+        }
+
+        return $mapping;
+    }
+
+    /**
+     * Moves a managed theme to another installed theme folder (the site was switched to a copy installed by hand): the
+     * repository, its id, the branches and the refused tag stay; the install record and the freeze do not, they
+     * described the old folder's files. One write of the option, so the repository is never unmapped in between.
+     *
+     * @throws ValidationError As requireMovable().
+     */
+    public function moveTheme(string $from, string $to): Mapping
+    {
+        $mapping = $this->requireMovable($from, $to);
+        $moved = new Mapping($to, $mapping->repo, $mapping->branches, null, false, $mapping->repoId, $mapping->refusal, PackageType::Theme);
+        $option = self::option(PackageType::Theme);
+        $raw = $this->storage->getArray($option);
+        unset($raw[$from]);
+        $raw[$to] = $moved->toArray();
+        $this->storage->set($option, $raw, false);
+
+        return $moved;
+    }
+
+    /**
      * Stores new branch fields for a mapped item (the edit view): the rest of the mapping is kept as stored.
      *
      * @throws ValidationError mapping_gone

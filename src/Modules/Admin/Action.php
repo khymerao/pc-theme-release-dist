@@ -34,6 +34,7 @@ enum Action: string
     case CheckAgain = 'pctr_check_again';
     case DeleteItemSecret = 'pctr_delete_item_secret';
     case SaveItemBranches = 'pctr_save_item_branches';
+    case ChangeThemeFolder = 'pctr_change_theme_folder';
 
     /** @return list<self> The actions handled by admin-post.php, in registration order. */
     public static function adminPost(): array
@@ -59,7 +60,7 @@ enum Action: string
      */
     public function actsOnItem(): bool
     {
-        return in_array($this, [self::RemoveMapping, self::SeedTag, self::Unfreeze, self::GenerateItemSecret, self::Rollback, self::SwitchChannel, self::SaveItemToken, self::DeleteItemToken, self::OfferAgain, self::CheckAgain, self::DeleteItemSecret, self::SaveItemBranches], true);
+        return in_array($this, [self::RemoveMapping, self::SeedTag, self::Unfreeze, self::GenerateItemSecret, self::Rollback, self::SwitchChannel, self::SaveItemToken, self::DeleteItemToken, self::OfferAgain, self::CheckAgain, self::DeleteItemSecret, self::SaveItemBranches, self::ChangeThemeFolder], true);
     }
 
     /** Manages plugins: also needs update_plugins (an install from a repository also install_plugins). */
@@ -91,6 +92,10 @@ enum Action: string
             // A refused save reopens the item's edit view (BranchSetup) with the typed values.
             return BranchSetup::ARG;
         }
+        if (self::ChangeThemeFolder === $this) {
+            // A refused move reopens the theme's Theme folder view with the chosen folder.
+            return ThemeFolder::ARG;
+        }
 
         return self::AddMapping === $this || self::AddPlugin === $this || self::InstallPlugin === $this ? 'add' : '';
     }
@@ -104,7 +109,7 @@ enum Action: string
     /** Whether every answer carries the item back (the message is about that item). */
     public function carriesItem(): bool
     {
-        return in_array($this, [self::GenerateItemSecret, self::SaveItemToken, self::DeleteItemToken, self::OfferAgain, self::CheckAgain, self::DeleteItemSecret, self::SaveItemBranches], true);
+        return in_array($this, [self::GenerateItemSecret, self::SaveItemToken, self::DeleteItemToken, self::OfferAgain, self::CheckAgain, self::DeleteItemSecret, self::SaveItemBranches, self::ChangeThemeFolder], true);
     }
 
     /**
@@ -129,6 +134,7 @@ enum Action: string
             self::AddPlugin => ['repo', 'plugin', BranchSetup::STAGING, BranchSetup::PRODUCTION],
             self::InstallPlugin => ['repo', BranchSetup::STAGING, BranchSetup::PRODUCTION],
             self::SaveItemBranches => [BranchSetup::STAGING, BranchSetup::PRODUCTION],
+            self::ChangeThemeFolder => [ThemeFolder::FIELD],
             default => [],
         };
     }

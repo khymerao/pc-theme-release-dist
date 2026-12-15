@@ -30,6 +30,17 @@ final class ItemTokens
         if (! SecretKind::Token->isValidNew($value)) {
             throw new ValidationError(SecretKind::Token->invalidReason());
         }
+        $this->store($key, $repo, $host, $value);
+    }
+
+    /**
+     * Stores a token that was already saved, under another item (a theme moved to another folder): bound to the new
+     * key, not validated again.
+     *
+     * @throws ValidationError weak_salts
+     */
+    public function store(string $key, string $repo, string $host, string $value): void
+    {
         $cipher = $this->vault->encrypt($value, SecretKind::Token, self::scope($key, $repo, $host));
         if (null === $cipher) {
             throw new ValidationError('weak_salts');
