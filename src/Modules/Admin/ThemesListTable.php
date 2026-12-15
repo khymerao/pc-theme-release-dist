@@ -115,9 +115,7 @@ final class ThemesListTable extends \WP_List_Table
 
     public function column_theme(ItemStatus $status): string
     {
-        $folder = [] === $this->folderChoices() ? '' : View::note(ThemeFolder::link(Tab::Themes, $status->mapping->key, $this->name($status)));
-
-        return ItemCells::nameCell($status, $this->name($status)) . $folder . ItemCells::actionForms($status);
+        return ItemCells::nameCell($status, $this->name($status)) . ItemCells::actionForms($status);
     }
 
     /** @return array<string, string> The installed theme folders no mapping holds (ThemeFolder::choices()). */
@@ -166,7 +164,15 @@ final class ThemesListTable extends \WP_List_Table
             return '';
         }
 
-        return $this->row_actions(ItemCells::rowActions(Tab::Themes, $item, $this->name($item), $this->installsAllowed));
+        $actions = ItemCells::rowActions(Tab::Themes, $item, $this->name($item), $this->installsAllowed);
+        if ([] !== $this->folderChoices()) {
+            // Themes only, right after Change version (before Remove), owner request 2026-12-15.
+            $delete = ['delete' => $actions['delete']];
+            unset($actions['delete']);
+            $actions += ['folder' => ThemeFolder::link(Tab::Themes, $item->mapping->key, $this->name($item))] + $delete;
+        }
+
+        return $this->row_actions($actions);
     }
 
     protected function get_default_primary_column_name(): string
