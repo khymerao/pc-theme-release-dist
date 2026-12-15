@@ -63,6 +63,9 @@ final class Installer
     /** The upgrader of this request's run (upgrader_pre_download), whose screen shows the verifier's steps. */
     private mixed $upgrader = null;
 
+    /** Whether this request turned maintenance mode on itself (a parent theme, CoreUpgrader::startParentMaintenance()). */
+    private bool $ownMaintenance = false;
+
     /** @var array<string, Run> stylesheet → the package this request supplied */
     private array $runs = [];
 
@@ -149,7 +152,23 @@ final class Installer
             // A bulk run takes the lock once: each item starts its lifetime again, so it never ends mid-run.
             $this->core->refreshLock($this->env->now());
             $this->verifier->before($key, $run, $this->say(...));
+            // After the baseline check (which needs the site up), before core deletes the old folder.
+            if (! $this->ownMaintenance && $this->core->startParentMaintenance($this->upgrader, $key)) {
+                $this->ownMaintenance = true;
+                // A run that fails never reaches upgrader_post_install: the request's end lifts it then.
+                add_action('shutdown', [$this, 'endOwnMaintenance'], 5, 0);
+            }
         }
+    }
+
+    /** Ends the maintenance mode this request turned on (after the check, or at the request's end). */
+    public function endOwnMaintenance(): void
+    {
+        if (! $this->ownMaintenance) {
+            return;
+        }
+        $this->ownMaintenance = false;
+        $this->core->stopMaintenance($this->upgrader);
     }
 
     /**
@@ -161,9 +180,12 @@ final class Installer
     {
         $key = self::itemKey($hookExtra);
         if (null === $key || is_wp_error($response) || false === $response) {
+            $this->endOwnMaintenance();
             return;
         }
+        // The new files are whole: the after-check passes maintenance with core's key, visitors come back after it.
         $this->verifier->after($key, $this->say(...));
+        $this->endOwnMaintenance();
     }
 
     /** One line on core's update screen: what the plugin does between core's own steps (backup, checks). */

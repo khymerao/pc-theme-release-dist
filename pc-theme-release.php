@@ -3,7 +3,7 @@
 /**
  * Plugin Name:       ProCoders Theme Release
  * Description:       Offers channel tags of private or public GitHub theme and plugin repositories as standard WordPress updates (staging or production), with webhook, rollback and freeze.
- * Version:           1.7.14
+ * Version:           1.7.15
  * Requires at least: 6.4
  * Requires PHP:      8.3
  * Author:            ProCoders
@@ -52,9 +52,9 @@ function pc_theme_release_missing_files(): int
             $missing++;
         }
     }
-    // Only a release build's map is the list of every file (Composer's --classmap-authoritative); a development
-    // checkout's map may name classes that were since moved.
-    if ($missing > 0 || ! str_contains((string) file_get_contents($composer . 'autoload_real.php'), 'setClassMapAuthoritative(true)')) {
+    // Only a release build's map is the list of every file (bin/build-zip.php marks it); a development checkout's map
+    // may name classes that were since moved.
+    if ($missing > 0 || ! is_file($composer . 'pc-release-build')) {
         return $missing;
     }
     try {

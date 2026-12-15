@@ -65,6 +65,17 @@ interface CoreUpgrader
     public function endMaintenance(mixed $upgrader, string $stylesheet): void;
 
     /**
+     * Turns maintenance mode on for a single update of the active theme's parent: core turns it on only for the
+     * active stylesheet (Theme_Upgrader::current_before()), so while the parent's folder is deleted and copied,
+     * visitors would run its half-written files and opening Appearance → Themes would switch the site to the default
+     * theme (validate_current_theme()). A bulk run has it on already. True when it was turned on here.
+     */
+    public function startParentMaintenance(mixed $upgrader, string $stylesheet): bool;
+
+    /** Ends the maintenance mode startParentMaintenance() turned on. */
+    public function stopMaintenance(mixed $upgrader): void;
+
+    /**
      * Deletes core's working directory of an unpacked package (`wp-content/upgrade/<name>`) after the plugin refused
      * it: core lifts it only after a successful copy. A path outside the upgrade folder is never touched.
      */

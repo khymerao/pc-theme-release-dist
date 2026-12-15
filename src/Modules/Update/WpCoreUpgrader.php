@@ -141,6 +141,26 @@ final class WpCoreUpgrader implements CoreUpgrader
         $upgrader->maintenance_mode(false);
     }
 
+    public function startParentMaintenance(mixed $upgrader, string $stylesheet): bool
+    {
+        if (! $upgrader instanceof \Theme_Upgrader || true === $upgrader->bulk) {
+            return false;
+        }
+        if (get_template() !== $stylesheet || get_stylesheet() === $stylesheet) {
+            return false;
+        }
+        $upgrader->maintenance_mode(true);
+
+        return true;
+    }
+
+    public function stopMaintenance(mixed $upgrader): void
+    {
+        if ($upgrader instanceof \WP_Upgrader) {
+            $upgrader->maintenance_mode(false);
+        }
+    }
+
     public function deleteWorkingDir(string $remoteSource): void
     {
         $fs = self::fs();
