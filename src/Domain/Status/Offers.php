@@ -94,7 +94,7 @@ final class Offers
         if (null !== $refused) {
             [$offer, $switchTarget] = [null, null];
         }
-        $ancestry = null === $offer || null !== $switchTarget ? null : self::ancestryRefusal($state, $record, $offer);
+        $ancestry = null === $offer || null !== $switchTarget ? null : self::ancestryRefusal($state, $record, $offer, $channel);
         if (null !== $ancestry) {
             $offer = null;
         }
@@ -179,13 +179,14 @@ final class Offers
      * Why a newer tag is not offered over the recorded commit (audit N2): GitHub said its commit does not
      * come after the installed one, or that was not confirmed for exactly this pair (fail closed). Null: offer
      * it. No record (version from style.css), the same commit, and the switch to the site's channel are not
-     * judged; explicit rollbacks never pass here.
+     * judged; explicit rollbacks never pass here. Not on a staging site (owner, 2026-12-18): staging branches are
+     * rebased and force-pushed, so the newest tag of the branch is offered by its version alone.
      *
      * @return 'not_newer'|'unconfirmed'|null
      */
-    private static function ancestryRefusal(RepoState $state, ?InstallRecord $record, ChannelRelease $offer): ?string
+    private static function ancestryRefusal(RepoState $state, ?InstallRecord $record, ChannelRelease $offer, ?Channel $channel): ?string
     {
-        if (null === $record || $record->sha === $offer->sha) {
+        if (null === $record || $record->sha === $offer->sha || Channel::Staging === $channel) {
             return null;
         }
         $status = $state->ancestryFor($record->sha, $offer->sha);

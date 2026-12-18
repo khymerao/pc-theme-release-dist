@@ -64,10 +64,16 @@ same name is refused.
 
 ## Tags
 
-- Staging: tag with a suffix (`v1.2.0-rc.1`) on `develop`.
-- Production: tag without a suffix (`v1.2.0`) on `main`.
+- Staging: tag with a suffix (`v1.2.0-rc.1`) on `develop`. The newest one in the branch is offered by its version
+  alone, even when the branch was rebased or force-pushed since the installed tag.
+- Production: tag without a suffix (`v1.2.0`) on `main`. A newer tag is offered only when GitHub confirms its commit
+  comes after the installed one ("The newest tag is not newer than the installed commit" otherwise).
 - Three or more numbers work: `v1.0.40.39`, `v1.0.40.39-rc.1`. `v1.0.40` < `v1.0.40.0` < `v1.0.40.1`.
 - The prefix is optional and either case: `v1.4.10`, `V1.4.10` and `1.4.10` are the same version.
+- The suffix comes after a dash, its number after a dot: `v1.1.2-rc.1`, not `v1.1.1rc-1` or `v1.1.2.rc-1`. A tag that
+  starts like a version but is not one is ignored; while nothing is offered, the row's **Status** names it with the
+  tag it most likely meant. Prefer `rc.10` to `rc-10`: after a dot the number compares as a number (`rc.10` > `rc.2`),
+  inside `rc-10` as text (`rc-10` < `rc-2`).
 
 **Branches per theme and per plugin.** `develop` and `main` are the site's branches (**Channel & GitHub** tab). A theme or plugin
 that releases from other branches gets its own: **Staging branch** and **Production branch** on **Add theme** /

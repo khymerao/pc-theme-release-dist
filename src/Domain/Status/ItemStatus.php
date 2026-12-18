@@ -31,6 +31,8 @@ final readonly class ItemStatus
     public const string ANCESTRY_NOT_NEWER = 'not_newer';
     /** GitHub did not confirm that it does (compare failed, or not asked since the installed tag changed). */
     public const string ANCESTRY_UNCONFIRMED = 'unconfirmed';
+    /** How many malformed tag names the Status lists (malformedTagsText()). */
+    public const int MALFORMED_SHOWN = 3;
 
     /**
      * @param list<ChannelRelease>  $rollbackTargets
@@ -141,6 +143,10 @@ final readonly class ItemStatus
         if (null !== $noTag) {
             $lines[] = $noTag;
         }
+        $malformed = $this->malformedTagsText();
+        if (null !== $malformed) {
+            $lines[] = $malformed;
+        }
 
         return array_merge($lines, $this->problemLines(), $this->notes());
     }
@@ -180,6 +186,37 @@ final readonly class ItemStatus
         }
 
         return $first;
+    }
+
+    /**
+     * Tags that start like a version but are not one (`v1.1.1rc-1`): the check ignores them, so when nothing is
+     * offered the Status names them, with the likely meant tag (owner, 2026-12-18). At most MALFORMED_SHOWN, in
+     * GitHub's order; null when there are none, something is offered, or the check failed.
+     */
+    public function malformedTagsText(): ?string
+    {
+        if (null !== $this->offer || null !== $this->switchTarget || $this->state->checkedAt <= 0 || null !== $this->state->error) {
+            return null;
+        }
+        $names = array_values(array_filter(array_map('strval', array_keys($this->state->tagShas)), SemVer::looksMalformed(...)));
+        if ([] === $names) {
+            return null;
+        }
+        $shown = [];
+        foreach (array_slice($names, 0, self::MALFORMED_SHOWN) as $name) {
+            $fix = SemVer::suggestion($name);
+            /* translators: 1: tag as written, 2: the same tag in the right format. */
+            $shown[] = null === $fix ? $name : sprintf(__('%1$s (write %2$s)', 'pc-theme-release'), $name, $fix);
+        }
+        $more = count($names) - count($shown);
+        $list = implode(', ', $shown) . ($more > 0 ? ' ' . sprintf(
+            /* translators: %d: number of further tags. */
+            _n('and %d more', 'and %d more', $more, 'pc-theme-release'),
+            $more
+        ) : '');
+
+        /* translators: %s: list of tag names. */
+        return sprintf(__('Ignored, not in the version format: %s. A tag is numbers with dots, then an optional suffix after a dash, such as v1.2.3 or v1.2.3-rc.1.', 'pc-theme-release'), $list);
     }
 
     /**

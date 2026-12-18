@@ -281,7 +281,8 @@ final class Checker
     }
 
     /**
-     * The state with the verdict whether the offerable tag's commit comes after the installed one (audit N2).
+     * The state with the verdict whether the offerable tag's commit comes after the installed one (audit N2), on a
+     * production site only.
      * Asked only when it decides an offer: a record exists, the commits differ, and the tag is newer than
      * the recorded one. "unknown" when GitHub could not answer (never offered until the next check).
      */
@@ -289,6 +290,10 @@ final class Checker
     {
         $record = $mapping->record;
         $candidate = $state->offerable;
+        // Staging offers the newest tag of the branch by its version alone (Offers::ancestryRefusal()): no compare.
+        if (Channel::Staging === $this->site->channel()) {
+            return $state;
+        }
         if (null === $record || null === $candidate || $record->sha === $candidate->sha || null !== $state->ancestryFor($record->sha, $candidate->sha)) {
             return $state;
         }

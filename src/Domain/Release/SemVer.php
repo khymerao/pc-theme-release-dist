@@ -36,7 +36,7 @@ final readonly class SemVer
     }
 
     /**
-     * Whether a package's style.css Version is the version its tag names (strict version check spec C2): equal by
+     * Whether the style.css Version of a package is the version its tag names (strict version check spec C2): equal by
      * SemVer precedence (build metadata ignored, leading "v" accepted), or the numeric core of a pre-release tag
      * (`v1.6.0-rc.3` with `1.6.0`, one commit tagged for both channels). A Version that does not parse is compared
      * as a string with the tag without its "v". An empty Version never matches.
@@ -60,6 +60,30 @@ final readonly class SemVer
         return $tagVersion->isPrerelease()
             && ! $styleVersion->isPrerelease()
             && 0 === (new self($tagVersion->numbers, []))->compare($styleVersion);
+    }
+
+    /**
+     * A tag name that starts like a version (`v1.2`, `1.1.1rc-1`, `v1.1.2.rc-1`) but is not one: the check ignores it,
+     * so the Status says so (owner, 2026-12-18). Not for names that do not start with numbers (`latest`, `release-3`).
+     */
+    public static function looksMalformed(string $name): bool
+    {
+        return 1 === preg_match('/^[vV]?\d+\.\d+/', $name) && null === self::parse($name);
+    }
+
+    /**
+     * The well-formed tag a malformed one most likely meant: the suffix after a dash, its number after a dot
+     * (`v1.1.1rc-1` and `v1.1.2.rc-1` → `v1.1.1-rc.1`, `v1.1.2-rc.1`). Null for a well-formed tag and when there is
+     * no safe guess.
+     */
+    public static function suggestion(string $name): ?string
+    {
+        if (null !== self::parse($name) || 1 !== preg_match('/^([vV]?)((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2,})[.\-_]?([A-Za-z]+)(?:[.\-_]?(\d+))?$/', $name, $m)) {
+            return null;
+        }
+        $fixed = $m[1] . $m[2] . '-' . $m[3] . (isset($m[4]) ? '.' . (string) (int) $m[4] : '');
+
+        return null !== self::parse($fixed) ? $fixed : null;
     }
 
     public function isPrerelease(): bool
