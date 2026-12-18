@@ -8,6 +8,7 @@ use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
@@ -26,10 +27,13 @@ use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
 final class Module
 {
     public const int MAX_BODY = 1048576;
-    /** Valid deliveries per rolling window, site-wide (plan O5). */
+    /** Valid deliveries per rolling window, site-wide (plan O5); `pc_theme_release_webhook_rate_limit` may set 1 to 1000. */
     public const int RATE_LIMIT = 30;
     public const int RATE_WINDOW = 60;
-    /** Seconds after a webhook-triggered check of a repository during which later deliveries trigger none. */
+    /**
+     * Seconds after a webhook-triggered check of a repository during which later deliveries trigger none;
+     * `pc_theme_release_webhook_check_interval` may set 0 (no pause) to 3600.
+     */
     public const int CHECK_INTERVAL = 60;
     /** Replay protection lasts this long. */
     public const int REPLAY_TTL = 86400;
@@ -108,6 +112,7 @@ final class Module
         if (null === $refusal) {
             return true;
         }
+        Hooks::action(Hooks::WEBHOOK_REFUSED, $refusal->status, $request);
 
         return new \WP_Error('pc_theme_release_webhook', (string) ($refusal->body['error'] ?? 'Error.'), ['status' => $refusal->status]);
     }
@@ -115,6 +120,9 @@ final class Module
     public function handle(\WP_REST_Request $request): \WP_REST_Response
     {
         $result = $this->process($request);
+        if ($result->status >= 400) {
+            Hooks::action(Hooks::WEBHOOK_REFUSED, $result->status, $request);
+        }
         $response = new \WP_REST_Response($result->body, $result->status);
         $response->header('Cache-Control', 'no-store');
 
@@ -152,8 +160,11 @@ final class Module
         // A first-seen valid delivery (ping included) proves GitHub reaches this site for that repository: its time
         // clears an older failed delivery of that repository (webhook alert spec call 13).
         $this->state->setReceived($mapping->repo, $this->env->now());
+        $event = (string) $request->get_header('x_github_event');
+        // Signed with this item's secret and seen for the first time: other code may act on it (deploy hooks, chat).
+        Hooks::action(Hooks::WEBHOOK_RECEIVED, $event, $payload, $mapping);
 
-        return $this->dispatch((string) $request->get_header('x_github_event'), $payload, $mapping);
+        return $this->dispatch($event, $payload, $mapping);
     }
 
     /**
@@ -258,19 +269,23 @@ final class Module
             $this->log->add('webhook_ping', $mapping->repo->full());
             return WebhookResult::ok();
         }
-        if (! self::isTagEvent($event, $payload)) {
+        // A tag event checks the repository again; other code may let more events do so (a release, a branch push).
+        if (! Hooks::bool(Hooks::WEBHOOK_TRIGGERS_CHECK, self::isTagEvent($event, $payload), $event, $payload, $mapping)) {
             return WebhookResult::ignored();
         }
         $repo = $mapping->repo;
+        $interval = Hooks::int(Hooks::WEBHOOK_CHECK_INTERVAL, self::CHECK_INTERVAL, 0, 3600);
         // At most one webhook-triggered check per repository per CHECK_INTERVAL (review F1): a burst of
         // signed tag events is accepted, but cannot spend the token's hourly GitHub quota.
-        if (null !== $this->storage->transient(self::checkKey($repo))) {
+        if ($interval > 0 && null !== $this->storage->transient(self::checkKey($repo))) {
             return WebhookResult::ok();
         }
         if (! $this->checker->checkRepo($repo, 'webhook')) {
             return WebhookResult::ignored();
         }
-        $this->storage->setTransient(self::checkKey($repo), 1, self::CHECK_INTERVAL);
+        if ($interval > 0) {
+            $this->storage->setTransient(self::checkKey($repo), 1, $interval);
+        }
 
         return WebhookResult::ok();
     }
@@ -324,7 +339,7 @@ final class Module
             is_array($raw) ? $raw : [],
             static fn (mixed $time): bool => is_int($time) && $time > $now - self::RATE_WINDOW,
         ));
-        if (count($hits) >= self::RATE_LIMIT) {
+        if (count($hits) >= Hooks::int(Hooks::WEBHOOK_RATE_LIMIT, self::RATE_LIMIT, 1, 1000)) {
             return false;
         }
         $hits[] = $now;

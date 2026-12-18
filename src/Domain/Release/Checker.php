@@ -13,6 +13,7 @@ use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\GitHub\Repository;
 use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 use ProCoders\ThemeRelease\Domain\Package\Mapping;
@@ -68,6 +69,7 @@ final class Checker
         if ([] === $usable && ! $this->site->isOperational()) {
             return 0;
         }
+        Hooks::action(Hooks::BEFORE_CHECK, $trigger);
         $count = 0;
         foreach ($usable as $mapping) {
             $this->checkMapping($mapping, $trigger);
@@ -76,6 +78,7 @@ final class Checker
         $this->checkDeliveries();
         $this->state->setInt(Keys::LAST_CHECK_AT, $this->env->now());
         UpdateTransient::refresh();
+        Hooks::action(Hooks::AFTER_CHECK, $trigger, $count);
 
         return $count;
     }
@@ -264,6 +267,7 @@ final class Checker
                 // Not the mapped repository: nothing it listed may be offered, rolled back to or installed.
                 $this->log->add($trigger . '_failed', $mapping->repo->full(), '', GitHubErrorKind::NotFound->value === $refusal ? 404 : 0);
                 $this->state->saveRepo($mapping->repo, new RepoState([], null, [], $this->env->now(), $refusal, $mapping->repo->full(), [], $context));
+                Hooks::action(Hooks::REPO_CHECK_FAILED, $mapping, $refusal, GitHubErrorKind::NotFound->value === $refusal ? 404 : 0, $trigger);
                 return;
             }
             $state = $this->resolver->resolve($client, $mapping->repo, $channel, $branch, $client->tags($mapping->repo));
@@ -271,6 +275,7 @@ final class Checker
             $failed = $this->failed($previous, $channel, $branch, $error, $mapping->repo);
             $this->log->add($trigger . '_failed', $mapping->repo->full(), '', $error->httpStatus);
             $this->state->saveRepo($mapping->repo, $failed);
+            Hooks::action(Hooks::REPO_CHECK_FAILED, $mapping, $error->kind->value, $error->httpStatus, $trigger);
             return;
         }
         $state = $this->withAncestry($client, $this->mappings->get($mapping->key) ?? $mapping, $state);
@@ -278,6 +283,23 @@ final class Checker
         // A round whose newest tag could not be confirmed is reported as failed by Check now; log it apart.
         $event = $state->hasWarning(RepoState::CONTAINMENT_UNKNOWN) ? '_unconfirmed' : '_checked';
         $this->log->add($trigger . $event, $mapping->repo->full(), null === $state->offerable ? '' : $state->offerable->tag);
+        Hooks::action(Hooks::REPO_CHECKED, $mapping, $state, $trigger);
+        $this->announce($mapping, $previous, $state, $context, $trigger);
+    }
+
+    /**
+     * A newer channel release than the one this branch and channel knew before (a new tag, not a moved one): for
+     * notifications. Not for the first check of a repository or after a channel or branch change, where every tag is
+     * "new"; whether it is offered still depends on the installed record, freeze and the other rules.
+     */
+    private function announce(Mapping $mapping, RepoState $previous, RepoState $state, string $context, string $trigger): void
+    {
+        $known = $previous->offerable;
+        $found = $state->offerable;
+        if (null === $found || null === $known || $previous->context !== $context || $found->version()->compare($known->version()) <= 0) {
+            return;
+        }
+        Hooks::action(Hooks::RELEASE_FOUND, $mapping, $found, $known, $trigger);
     }
 
     /**

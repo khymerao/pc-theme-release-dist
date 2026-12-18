@@ -216,6 +216,32 @@ final class Storage
         delete_transient($key);
     }
 
+    /** Deletes every option whose name starts with $prefix (the per-item progress records on uninstall). */
+    public function deleteWithPrefix(string $prefix): void
+    {
+        foreach ($this->namesWithPrefix($prefix) as $name) {
+            delete_option($name);
+        }
+    }
+
+    /**
+     * The names of the options that start with $prefix.
+     *
+     * @return list<string>
+     */
+    public function namesWithPrefix(string $prefix): array
+    {
+        global $wpdb;
+        if (! $wpdb instanceof \wpdb) {
+            return [];
+        }
+        $names = $wpdb->get_col(
+            $wpdb->prepare('SELECT option_name FROM %i WHERE option_name LIKE %s', $wpdb->options, $wpdb->esc_like($prefix) . '%')
+        );
+
+        return array_map('strval', $names);
+    }
+
     /**
      * Deletes the transients whose name starts with $prefix. With a persistent object cache they are not
      * enumerable; they expire by themselves (≤ 24 h).

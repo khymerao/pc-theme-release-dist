@@ -6,6 +6,7 @@ namespace ProCoders\ThemeRelease\Modules\Update;
 
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\FileTree;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Domain\Package\InstallRecord;
 use ProCoders\ThemeRelease\Domain\Package\ItemStore;
@@ -45,6 +46,9 @@ final class Verifier
     /** @var array<string, true> items whose pending entry this request wrote (before()) */
     private array $started = [];
 
+    /** @var array<string, string> item → this request's verdict: 'pass', 'not_verified', 'fatal', 'rolled_back' or 'restore_failed' */
+    private array $verdicts = [];
+
     public function __construct(
         private readonly MappingRepository $mappings,
         private readonly ItemStore $items,
@@ -60,6 +64,12 @@ final class Verifier
     public function rolledBack(): bool
     {
         return $this->rolledBack;
+    }
+
+    /** What the check after the update of $key decided in this request (null: it did not decide). */
+    public function verdict(string $key): ?string
+    {
+        return $this->verdicts[$key] ?? null;
     }
 
     /** Whether an install of $key is checked: a mapped plugin, or the active theme (an inactive theme is not, D9). */
@@ -184,6 +194,8 @@ final class Verifier
         }
         $this->pending->remove($key);
         unset($this->started[$key]);
+        // The files were not touched, but core's single plugin update deactivated the plugin before this filter.
+        $this->restoreActivationOf($key, $entry);
         $say(__('The backup copy could not be made: the update was stopped and the current version stays.', 'pc-theme-release'));
 
         return false;
@@ -218,6 +230,8 @@ final class Verifier
         if (null === $entry) {
             return;
         }
+        // Refused before core touched the files: a plugin core's single update deactivated is active again.
+        $this->restoreActivationOf($key, $entry);
         if (is_array($entry['previous'] ?? null)) {
             // This run reused a kept backup (before()): the entry it replaced comes back, the backup stays.
             $this->pending->add($key, $entry['previous']);
@@ -418,6 +432,7 @@ final class Verifier
         $tag = is_string($entry['tag'] ?? null) ? $entry['tag'] : '';
         $this->items->setVerification($key, ItemStore::ROLLED_BACK, $this->env->now(), $tag, ItemStore::UNFINISHED);
         $this->log->add('auto_rollback', $mapping->repo->full(), $tag, 0, $type->value . ' the update did not finish');
+        Hooks::action(Hooks::AUTO_ROLLED_BACK, $key, $type->value, $tag, 'the update did not finish');
         $this->pending->remove($key);
         UpdateTransient::refresh();
     }
@@ -501,6 +516,7 @@ final class Verifier
             $folder = $this->entryFolder($key, $entry);
             $restored = '' !== $folder && $this->putBack($key, $entry, $backup, $folder);
             if (! $restored && '' !== $folder) {
+                $this->verdicts[$key] = 'restore_failed';
                 // The backup and the entry stay; nothing below may delete them.
                 $say(__('Fatal error with the new version, and the previous version could not be put back. See ProCoders Release.', 'pc-theme-release'));
                 return;
@@ -512,26 +528,32 @@ final class Verifier
                 $this->items->setFailed($key, $tag, $sha);
                 $this->items->setVerification($key, ItemStore::ROLLED_BACK, $this->env->now(), $tag, $verdict['detail']);
                 $this->rolledBack = true;
+                $this->verdicts[$key] = 'rolled_back';
                 $this->log->add('auto_rollback', $repo, $tag, 0, trim($type->value . ' ' . $verdict['detail']));
                 $this->pending->remove($key);
                 UpdateTransient::refresh();
+                Hooks::action(Hooks::VERIFIED, $key, $type->value, 'fatal', $tag, $verdict['detail']);
+                Hooks::action(Hooks::AUTO_ROLLED_BACK, $key, $type->value, $tag, $verdict['detail']);
                 /* translators: %s: short error */
                 $say(sprintf(__('Fatal error with the new version (%s): the previous version was restored.', 'pc-theme-release'), $verdict['detail']));
                 return;
             }
         }
         if ('pass' === $verdict['state']) {
+            $this->verdicts[$key] = 'pass';
             $this->items->clearVerification($key);
             $say(__('The site works with the new version.', 'pc-theme-release'));
         } elseif ('fatal' === $verdict['state'] && true === ($entry['baseline'] ?? false)) {
             // The site worked before and fails now, but no backup to restore (an FTP/SSH filesystem, spec D21, or a
             // copy that failed): the row says so and offers the manual rollback; nothing is restored. A site that
             // already failed before the update stays "not verified" (the fatal is not this version's).
+            $this->verdicts[$key] = 'fatal';
             $this->items->setVerification($key, ItemStore::FATAL, $this->env->now(), $tag, $verdict['detail']);
             $this->log->add('fatal_no_rollback', $repo, $tag, 0, trim($type->value . ' ' . $verdict['detail']));
             /* translators: %s: short error */
             $say(sprintf(__('Fatal error with the new version (%s), and no backup to restore. Roll back in ProCoders Release.', 'pc-theme-release'), $verdict['detail']));
         } else {
+            $this->verdicts[$key] = 'not_verified';
             $this->items->setVerification($key, ItemStore::NOT_VERIFIED, $this->env->now(), $tag, '', $verdict['skipped']);
             $this->log->add('not_verified', $repo, $tag, 0, $type->value);
             $say(__('Not verified: the check could not tell whether the site works. The new version stays.', 'pc-theme-release'));
@@ -540,6 +562,9 @@ final class Verifier
         // half-deleted backup an entry still names.
         $this->pending->remove($key);
         FileTree::deleteBackup($backup);
+        // The verdict as the row shows it: a fatal on a site that already failed before the update is "unknown".
+        $state = 'pass' === $verdict['state'] || ('fatal' === $verdict['state'] && true === ($entry['baseline'] ?? false)) ? $verdict['state'] : 'unknown';
+        Hooks::action(Hooks::VERIFIED, $key, $type->value, $state, $tag, $verdict['detail']);
     }
 
     /**
@@ -562,6 +587,18 @@ final class Verifier
         }
 
         return get_theme_root($key) . '/' . $key;
+    }
+
+    /**
+     * The activation a pending entry recorded, written back for a plugin (before() stores it before core deactivates).
+     *
+     * @param array<string, mixed> $entry
+     */
+    private function restoreActivationOf(string $key, array $entry): void
+    {
+        if (PackageType::Plugin === $this->mappings->typeOf($key)) {
+            $this->restoreActivation($key, true === ($entry['active'] ?? false), true === ($entry['network'] ?? false));
+        }
     }
 
     /** Writes the activation back as it was before core's single upgrade deactivated the plugin; loads no code. */

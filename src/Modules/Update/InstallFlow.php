@@ -7,6 +7,7 @@ namespace ProCoders\ThemeRelease\Modules\Update;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubError;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Domain\Package\BranchOverrides;
@@ -114,6 +115,11 @@ final class InstallFlow
             if ($mismatch) {
                 $this->log->add('version_mismatch', $repo->full(), $target->tag, 0, VersionRefusal::detail(PackageType::Plugin, $installed['version']));
             }
+            $mapping = $this->mappings->get($installed['basename']);
+            if (null !== $mapping) {
+                Hooks::action(Hooks::ITEM_ADDED, $mapping);
+            }
+            Hooks::action(Hooks::INSTALLED, $installed['basename'], PackageType::Plugin->value, $target->tag, $target->sha, Installer::modeName(InstallMode::Install), $repo->full());
 
             return $installed['basename'];
         } finally {
@@ -204,6 +210,48 @@ final class InstallFlow
         }
 
         return $this->install($stylesheet, $target, InstallMode::Switch);
+    }
+
+    /**
+     * The Update now dialog's run (owner, 2026-12-18): core's single upgrade of the item's current offer, quietly, under
+     * the lock, with a progress record named $run. Everything is re-read here (the page may be stale): the mapping, the
+     * offer (never a channel switch), file changes, a direct filesystem. The update goes on when the browser goes away.
+     * The result is in the progress record and the item's row, never in a return value.
+     *
+     * @throws ValidationError When anything refuses before the run starts (nothing is written then).
+     */
+    public function updateNow(string $key, string $run): void
+    {
+        self::requireFileMods();
+        $mapping = $this->mappings->get($key) ?? throw new ValidationError('mapping_gone');
+        $status = $this->offers->evaluate($mapping);
+        $offer = $status->offer;
+        if (null === $offer || null !== $status->switchTarget || null === $status->channel) {
+            throw new ValidationError('not_offered');
+        }
+        // FTP or SSH hosts ask for credentials, which a quiet run cannot (the row keeps core's page for them).
+        if ('direct' !== get_filesystem_method()) {
+            throw new ValidationError('needs_credentials');
+        }
+        if (! $this->installer->takeLock()) {
+            throw new ValidationError('install_running');
+        }
+        try {
+            $this->installer->beginProgress($key, $offer->tag, $offer->sha, $run);
+            $this->core->keepRunning();
+            $result = $this->core->updateQuietly($key, $mapping->type, function (string $line) use ($key): void {
+                $this->installer->progressMessage($key, $line);
+            });
+            $this->installer->endProgress($key, $result instanceof \WP_Error ? $result->get_error_message() : '');
+        } finally {
+            $this->installer->releaseLock();
+        }
+    }
+
+    /** Whether an update, rollback or switch holds a live upgrader lock now. */
+    public function lockAlive(): bool
+    {
+        return $this->installer->lockAlive();
     }
 
     /** Filter `site_transient_update_themes`, only while commit() runs: points core at the target package. */

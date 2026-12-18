@@ -42,6 +42,57 @@ final class WpCoreUpgrader implements CoreUpgrader
         return $result instanceof \WP_Error ? $result : true === $result;
     }
 
+    public function updateQuietly(string $key, PackageType $type, \Closure $onMessage): bool|\WP_Error
+    {
+        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        require_once ABSPATH . 'wp-admin/includes/theme.php';
+        // Core's automatic skin prints nothing (and hides a credentials form); each line it keeps goes on to the record.
+        $skin = new class ($onMessage) extends \Automatic_Upgrader_Skin {
+            /** @param \Closure(string): void $onMessage */
+            public function __construct(private readonly \Closure $onMessage)
+            {
+                parent::__construct();
+            }
+
+            /** @param string|array<mixed>|\WP_Error $feedback */
+            public function feedback($feedback, ...$args): void
+            {
+                $before = count($this->messages);
+                parent::feedback($feedback, ...$args);
+                foreach (array_slice($this->messages, $before) as $line) {
+                    ($this->onMessage)((string) $line);
+                }
+            }
+
+            /** The last line core kept (its error, when it stopped). */
+            public function last(): string
+            {
+                $last = end($this->messages);
+
+                return is_string($last) ? $last : '';
+            }
+        };
+        $result = PackageType::Plugin === $type
+            ? (new \Plugin_Upgrader($skin))->upgrade($key)
+            : (new \Theme_Upgrader($skin))->upgrade($key);
+        if ($result instanceof \WP_Error || true === $result) {
+            return $result;
+        }
+
+        return new \WP_Error('pc_theme_release_not_updated', '' !== $skin->last() ? $skin->last() : __('Nothing was updated.', 'pc-theme-release'));
+    }
+
+    public function lockAlive(int $now): bool
+    {
+        wp_cache_delete(Keys::LOCK . '.lock', 'options');
+        $at = get_option(Keys::LOCK . '.lock', false);
+
+        // As core's create_lock() compares: still valid while the lock is younger than its lifetime.
+        return is_numeric($at) && (int) $at > $now - self::LOCK_TIMEOUT;
+    }
+
     public function installPlugin(string $package, string $title): bool|\WP_Error
     {
         require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';

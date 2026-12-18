@@ -285,15 +285,21 @@ final class ItemCells
     }
 
     /** Available: the switch target and its channel, the offered tag (Dashboard → Updates), a tag held back while frozen, or —. */
-    public static function available(ItemStatus $status): string
+    public static function available(ItemStatus $status, string $name = ''): string
     {
+        // An update of the item runs now, whoever started it: no second one can start from the row (owner decision 8).
+        $updating = UpdateDialog::updating($status, '' !== $name ? $name : $status->mapping->key);
+        if ('' !== $updating) {
+            return $updating;
+        }
         $channel = $status->channel;
         if (null !== $status->switchTarget && null !== $channel) {
             /* translators: %s: channel name (staging or production). */
             return esc_html($status->switchTarget->tag) . View::note(esc_html(sprintf(__('%s channel', 'pc-theme-release'), $channel->lowerLabel())));
         }
         if (null !== $status->offer) {
-            return esc_html($status->offer->tag) . View::note('<a href="' . esc_url(admin_url('update-core.php')) . '">' . esc_html__('update in Dashboard → Updates', 'pc-theme-release') . '</a>');
+            return esc_html($status->offer->tag) . View::note('<a href="' . esc_url(admin_url('update-core.php')) . '">' . esc_html__('update in Dashboard → Updates', 'pc-theme-release') . '</a>')
+                . self::updateButton($status, $name);
         }
         $held = $status->heldBack();
         if (null !== $held) {
@@ -301,6 +307,14 @@ final class ItemCells
         }
 
         return '—';
+    }
+
+    /** The "Update now" button under the offer (UpdateDialog), on its own line; '' when the row has none. */
+    private static function updateButton(ItemStatus $status, string $name): string
+    {
+        $button = UpdateDialog::button($status, '' !== $name ? $name : $status->mapping->key);
+
+        return '' !== $button ? '<br>' . $button : '';
     }
 
     /**

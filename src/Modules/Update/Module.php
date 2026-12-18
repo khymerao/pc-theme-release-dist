@@ -8,6 +8,7 @@ use ProCoders\ThemeRelease\Core\Support\FileTree;
 use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Domain\Package\Plugins;
 use ProCoders\ThemeRelease\Domain\Release\ChannelRelease;
@@ -17,6 +18,7 @@ use ProCoders\ThemeRelease\Domain\Release\UpdateTransient;
 use ProCoders\ThemeRelease\Domain\Status\Offers;
 use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
 use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\ProgressStore;
 use ProCoders\ThemeRelease\Domain\Package\Themes;
 
 /**
@@ -46,9 +48,10 @@ final class Module
         CoreUpgrader $core,
         private readonly Plugins $plugins,
         private readonly Verifier $verifier,
+        ProgressStore $progress,
         ?callable $tempFile = null,
     ) {
-        $this->installer = new Installer($site, $mappings, $offers, $github, $core, $themes, $log, $env, $checker, $plugins, $verifier, $tempFile);
+        $this->installer = new Installer($site, $mappings, $offers, $github, $core, $themes, $log, $env, $checker, $plugins, $verifier, $progress, $tempFile);
         $this->installs = new InstallFlow($mappings, $offers, $this->installer, $core, $checker, $log, $plugins);
         $this->core = $core;
     }
@@ -424,15 +427,45 @@ final class Module
             $url = 'https://github.com/' . $status->mapping->repo->full();
             if ($operational && null !== $status->offer) {
                 $package = GitHubClient::packageUrl($status->mapping->repo, $status->offer->sha);
-                $response[$key] = UpdateTransient::entryFor($type, $key, $status->offer->versionLabel(), $url, $package);
+                $response[$key] = self::withExtras(UpdateTransient::entryFor($type, $key, $status->offer->versionLabel(), $url, $package), $type, $key, $status);
                 continue;
             }
-            $noUpdate[$key] = UpdateTransient::entryFor($type, $key, $status->installedLabel, $url, '');
+            $noUpdate[$key] = self::withExtras(UpdateTransient::entryFor($type, $key, $status->installedLabel, $url, ''), $type, $key, $status);
         }
         $transient->response = $response;
         $transient->no_update = $noUpdate;
 
         return $transient;
+    }
+
+    /**
+     * The `pc_theme_release_update_entry_extras` filter: icons, banners, "tested up to" and the like on an entry. Only
+     * the fields of Hooks::ENTRY_EXTRAS, each a string or a list of strings; the version, package, URL, keys and
+     * marker stay the plugin's, so no filter can point core at another package.
+     *
+     * @param array<string, mixed>|\stdClass $entry
+     * @return array<string, mixed>|\stdClass
+     */
+    private static function withExtras(array|\stdClass $entry, PackageType $type, string $key, ItemStatus $status): array|\stdClass
+    {
+        $extras = Hooks::filter(Hooks::UPDATE_ENTRY_EXTRAS, [], $type->value, $key, $status);
+        if (! is_array($extras)) {
+            return $entry;
+        }
+        foreach (Hooks::ENTRY_EXTRAS as $field) {
+            $value = $extras[$field] ?? null;
+            $valid = is_string($value) || (is_array($value) && [] === array_filter($value, static fn (mixed $part): bool => ! is_string($part)));
+            if (! $valid) {
+                continue;
+            }
+            if (is_array($entry)) {
+                $entry[$field] = $value;
+            } else {
+                $entry->{$field} = $value;
+            }
+        }
+
+        return $entry;
     }
 
     /**
@@ -576,8 +609,10 @@ final class Module
                 'changelog' => '<p>' . esc_html(implode(', ', array_map(static fn (ChannelRelease $release): string => $release->tag, $status->state->releases))) . '</p>',
             ];
             $info->external = true;
+            // Other code may add sections (installation, FAQ), banners or requirements; anything but an object is ignored.
+            $filtered = Hooks::filter(Hooks::PLUGIN_INFORMATION, $info, (string) $basename, $status);
 
-            return $info;
+            return $filtered instanceof \stdClass ? $filtered : $info;
         }
 
         return null;

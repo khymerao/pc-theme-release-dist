@@ -156,3 +156,55 @@
 		margin-inline-start: 0;
 	}
 }
+
+/* Update now: the dialog and its steps (UpdateDialog). */
+.pctr-update {
+	inline-size: min(40rem, 92vw);
+	padding: 16px 24px;
+	border: 1px solid #c3c4c7;
+}
+
+.pctr-update::backdrop {
+	background: rgba(0, 0, 0, 0.6);
+}
+
+.pctr-update h2 {
+	margin-block-start: 0;
+}
+
+.pctr-update .pctr-update-steps {
+	margin-inline-start: 0;
+	list-style: none;
+}
+
+.pctr-update .pctr-update-steps .dashicons {
+	color: #646970;
+}
+
+.pctr-update .pctr-step-done .dashicons {
+	color: #00a32a;
+}
+
+.pctr-update .pctr-step-running .dashicons {
+	color: #2271b1;
+}
+
+.pctr-update .pctr-step-failed {
+	font-weight: 600;
+}
+
+.pctr-update .pctr-step-failed .dashicons {
+	color: #d63638;
+}
+
+.pctr-update pre {
+	max-block-size: 12rem;
+	overflow: auto;
+	white-space: pre-wrap;
+}
+
+/* A third row action wraps in the name column: 24px lines keep WCAG 2.5.8 spacing (DESIGN.md). */
+.pctr-themes .row-actions,
+.pctr-plugins .row-actions {
+	line-height: 24px;
+}

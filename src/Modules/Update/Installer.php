@@ -11,6 +11,7 @@ use ProCoders\ThemeRelease\Core\GitHub\GitHubErrorKind;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\GitHub\Zipball;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Domain\Package\Plugins;
@@ -23,6 +24,7 @@ use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
 use ProCoders\ThemeRelease\Domain\Package\InstallRecord;
 use ProCoders\ThemeRelease\Domain\Package\Mapping;
 use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\ProgressStore;
 use ProCoders\ThemeRelease\Domain\Package\Themes;
 use ProCoders\ThemeRelease\Domain\Package\VersionRefusal;
 
@@ -81,6 +83,9 @@ final class Installer
     /** @var array{basename: string, version: string}|null What the fresh install unpacked (set by source selection). */
     private ?array $freshResult = null;
 
+    /** @var array<string, string> item → the commit of the run whose progress record this request writes (Update now dialog) */
+    private array $progressRuns = [];
+
     /** @param (callable(): string)|null $tempFile */
     public function __construct(
         private readonly SiteContext $site,
@@ -94,6 +99,7 @@ final class Installer
         private readonly Checker $checker,
         private readonly Plugins $plugins,
         private readonly Verifier $verifier,
+        private readonly ProgressStore $progress,
         ?callable $tempFile = null,
     ) {
         $this->tempFile = null === $tempFile
@@ -148,12 +154,14 @@ final class Installer
         $key = self::itemKey($hookExtra);
         $run = null === $key ? null : ($this->runs[$key] ?? null);
         if (null !== $key && null !== $run) {
+            Hooks::action(Hooks::BEFORE_INSTALL, $key, $run['type']->value, $run['tag'], $run['sha'], self::modeName($run['mode']));
             // From here core deletes the old folder and copies the new one: the copy must finish. A proxy in front of
             // the site (CloudFront answers 504 after about 60 s) closes the browser's connection, and PHP would stop
             // at core's next progress line. Core set its own 300 s limit just before this filter; keepRunning() raises it.
             $this->core->keepRunning();
             // A bulk run takes the lock once: each item starts its lifetime again, so it never ends mid-run.
             $this->core->refreshLock($this->env->now());
+            $this->mark($key, 'baseline');
             $this->verifier->before($key, $run, $this->say(...));
             // After the baseline check (which needs the site up), before core deletes the old folder.
             if (! $this->ownMaintenance && $this->core->startParentMaintenance($this->upgrader, $key)) {
@@ -208,14 +216,17 @@ final class Installer
         }
         if (is_wp_error($source)) {
             $this->verifier->abandon($key);
+            $this->failProgress($key, $source);
             return $source;
         }
+        $this->mark($key, 'backup');
         $move = isset($this->noCoreBackup[$key]);
         if ($this->verifier->takeBackup($key, $move, $this->say(...))) {
+            $this->mark($key, 'install');
             return $source;
         }
 
-        return new \WP_Error('pc_theme_release_backup_failed', __('Not updated: a backup of the current version could not be made (disk space or permissions in the themes or plugins folder).', 'pc-theme-release'));
+        return $this->failProgress($key, new \WP_Error('pc_theme_release_backup_failed', __('Not updated: a backup of the current version could not be made (disk space or permissions in the themes or plugins folder).', 'pc-theme-release')));
     }
 
     /**
@@ -229,6 +240,7 @@ final class Installer
         $key = self::itemKey($hookExtra);
         if (null !== $key && is_wp_error($result)) {
             $this->verifier->failed($key);
+            $this->failProgress($key, $result);
         }
 
         return $result;
@@ -254,11 +266,141 @@ final class Installer
         $key = self::itemKey($hookExtra);
         if (null === $key || is_wp_error($response) || false === $response) {
             $this->endOwnMaintenance();
+            if (null !== $key) {
+                $this->failProgress($key, is_wp_error($response) ? $response : null);
+            }
             return;
         }
+        $this->mark($key, 'verify');
         // The new files are whole: the after-check passes maintenance with core's key, visitors come back after it.
         $this->verifier->after($key, $this->say(...));
         $this->endOwnMaintenance();
+        $this->finishProgress($key);
+    }
+
+    /**
+     * Takes the upgrader lock for the Update now dialog's run (the core update's own pre_download then finds it held,
+     * and releases it at the run's end or at shutdown). False when another run holds it.
+     */
+    public function takeLock(): bool
+    {
+        if ($this->holdsLock) {
+            return true;
+        }
+        if (! $this->core->acquireLock()) {
+            return false;
+        }
+        $this->holdsLock = true;
+        add_action('shutdown', [$this, 'releaseLock'], 10, 0);
+
+        return true;
+    }
+
+    /** Whether some run holds a live upgrader lock now. */
+    public function lockAlive(): bool
+    {
+        return $this->core->lockAlive($this->env->now());
+    }
+
+    /**
+     * A new progress record for a run of $key that this request holds the lock for: the steps it will go through (an
+     * item without the check after the update has no backup or check steps), the first one running. $run: the
+     * dialog's run id; a run started elsewhere gets one here.
+     */
+    public function beginProgress(string $key, string $tag, string $sha, ?string $run = null): void
+    {
+        if (self::FRESH === $key) {
+            return;
+        }
+        $steps = ['download', 'package', 'install', 'done'];
+        if ($this->verifier->covers($key)) {
+            $steps = array_merge($steps, ['baseline', 'verify'], $this->verifier->takesBackup($key) ? ['backup'] : []);
+        }
+        // A run started elsewhere gets an id from what it installs and when (two runs of one item never share a second).
+        $this->progress->begin($key, $run ?? substr(hash('sha256', $key . '|' . $sha . '|' . $this->env->now()), 0, 16), $tag, $steps, $this->env->now());
+        if ([] === $this->progressRuns) {
+            // Before the lock goes (shutdown @10): a run that ends with a PHP error or a refusal is final first.
+            add_action('shutdown', [$this, 'endUnfinishedProgress'], 1, 0);
+        }
+        $this->progressRuns[$key] = $sha;
+        $this->core->refreshLock($this->env->now());
+    }
+
+    /** A line WordPress printed during this request's run of $key. */
+    public function progressMessage(string $key, string $text): void
+    {
+        if (isset($this->progressRuns[$key])) {
+            $this->progress->message($key, $text, $this->env->now());
+        }
+    }
+
+    /**
+     * The end of the dialog's run of $key, after core's upgrade() returned: a record no hook finalised (core stopped
+     * before the download, e.g. no update entry) fails with $error.
+     */
+    public function endProgress(string $key, string $error): void
+    {
+        if (isset($this->progressRuns[$key])) {
+            $this->failProgress($key, new \WP_Error('pc_theme_release_not_updated', '' !== $error ? $error : __('The update did not finish.', 'pc-theme-release')));
+        }
+    }
+
+    /** `shutdown` @1: every record this request began and did not finish (a PHP error, a refusal) fails. */
+    public function endUnfinishedProgress(): void
+    {
+        foreach (array_keys($this->progressRuns) as $key) {
+            $this->failProgress((string) $key, new \WP_Error('pc_theme_release_unfinished', __('The update did not finish.', 'pc-theme-release')));
+        }
+    }
+
+    /** $step of this request's run of $key starts; the lock's lifetime starts again (a long step is never taken for dead). */
+    private function mark(string $key, string $step): void
+    {
+        if (! isset($this->progressRuns[$key])) {
+            return;
+        }
+        $this->progress->step($key, $step, $this->env->now());
+        $this->core->refreshLock($this->env->now());
+    }
+
+    /**
+     * This request's run of $key stopped; $error is the reason (null: the Status column says it).
+     *
+     * @template T of \WP_Error|null
+     * @param T $error
+     * @return T
+     */
+    private function failProgress(string $key, ?\WP_Error $error): ?\WP_Error
+    {
+        if (isset($this->progressRuns[$key])) {
+            unset($this->progressRuns[$key]);
+            $this->progress->fail($key, null === $error ? '' : $error->get_error_message(), $this->env->now());
+        }
+
+        return $error;
+    }
+
+    /**
+     * The run of $key reached the end of `upgrader_post_install`: the result is the install record and the check,
+     * never core's return value. Done when the record names this run's commit and the check did not fail.
+     */
+    private function finishProgress(string $key): void
+    {
+        $sha = $this->progressRuns[$key] ?? null;
+        if (null === $sha) {
+            return;
+        }
+        $verdict = $this->verifier->verdict($key);
+        if (in_array($verdict, ['rolled_back', 'fatal', 'restore_failed'], true)) {
+            $this->failProgress($key, null);
+            return;
+        }
+        if ($this->mappings->get($key)?->record?->sha !== $sha) {
+            $this->failProgress($key, new \WP_Error('pc_theme_release_not_recorded', __('The update did not finish.', 'pc-theme-release')));
+            return;
+        }
+        unset($this->progressRuns[$key]);
+        $this->progress->finish($key, $this->env->now());
     }
 
     /** One line on core's update screen: what the plugin does between core's own steps (backup, checks). */
@@ -315,15 +457,24 @@ final class Installer
             return $this->refuseForeign($hookExtra) ?? $reply;
         }
         $this->upgrader = $upgrader;
+        $item = self::itemKey($hookExtra) ?? self::FRESH;
         // After an automatic rollback in this request, the rest of a bulk run is not installed (spec C28).
         if ($this->verifier->rolledBack()) {
-            return new \WP_Error('pc_theme_release_stopped', __('Not updated: an earlier update in this run was rolled back automatically. Check the site, then update again.', 'pc-theme-release'));
+            return $this->failProgress($item, new \WP_Error('pc_theme_release_stopped', __('Not updated: an earlier update in this run was rolled back automatically. Check the site, then update again.', 'pc-theme-release')));
         }
         if ($run instanceof \WP_Error) {
-            return $run;
+            return $this->failProgress($item, $run);
         }
         if (! wp_is_file_mod_allowed('pc_theme_release_install')) {
-            return new \WP_Error('pc_theme_release_file_mods', __('File modifications are disabled on this site (DISALLOW_FILE_MODS).', 'pc-theme-release'));
+            return $this->failProgress($item, new \WP_Error('pc_theme_release_file_mods', __('File modifications are disabled on this site (DISALLOW_FILE_MODS).', 'pc-theme-release')));
+        }
+        // Other code's last word (a deploy window, a backup that must run first): a WP_Error stops the run, before
+        // the lock, the download or any file change. Anything else lets it go on; nothing can make a package ours.
+        $veto = Hooks::filter(Hooks::PRE_INSTALL, null, $run['key'], $run['type']->value, $run['tag'], $run['sha'], self::modeName($run['mode']));
+        if ($veto instanceof \WP_Error) {
+            $this->log->add('install_vetoed', $run['repo']->full(), $run['tag'], 0, self::typeDetail($run));
+
+            return $this->failProgress($run['key'], $veto);
         }
         // A core update takes the lock and holds it until the run ends, so no rollback or switch can start
         // meanwhile (D3, audit S6). Taken once per request: a bulk run installs several themes under it.
@@ -336,14 +487,19 @@ final class Installer
             $this->holdsLock = true;
             add_action('shutdown', [$this, 'releaseLock'], 10, 0);
         }
+        // Every run of an item under the lock has a progress record, whoever started it (owner decision 8); the
+        // dialog's run began its own already.
+        if (! isset($this->progressRuns[$run['key']])) {
+            $this->beginProgress($run['key'], $run['tag'], $run['sha']);
+        }
         $names = $this->confirmBeforeDownload($run);
         if ($names instanceof \WP_Error) {
-            return $names;
+            return $this->failProgress($run['key'], $names);
         }
         $file = ($this->tempFile)();
         // Owner-only from the start: the theme package never sits world-readable in the temp dir (audit N10).
         if ('' === $file || ! is_file($file) || ! chmod($file, 0600)) {
-            return self::downloadFailed($run['type']);
+            return $this->failProgress($run['key'], self::downloadFailed($run['type']));
         }
         try {
             $mapping = $this->mappingFor($run['key']);
@@ -352,14 +508,14 @@ final class Installer
         } catch (GitHubError $error) {
             wp_delete_file($file);
             $this->log->add('download_failed', $run['repo']->full(), $run['tag'], $error->httpStatus);
-            return self::downloadFailed($run['type']);
+            return $this->failProgress($run['key'], self::downloadFailed($run['type']));
         }
         // The zip must be GitHub's archive of exactly this commit: its comment is the SHA (audit N7).
         if (! Zipball::matches($file, $run['sha'])) {
             wp_delete_file($file);
             $this->log->add('package_mismatch', $run['repo']->full(), $run['tag']);
 
-            return self::refusePackage(__('The downloaded package is not the GitHub archive of the expected commit, so it was not installed.', 'pc-theme-release'));
+            return $this->failProgress($run['key'], self::refusePackage(__('The downloaded package is not the GitHub archive of the expected commit, so it was not installed.', 'pc-theme-release')));
         }
         $this->runs[$run['key']] = $run;
 
@@ -467,6 +623,7 @@ final class Installer
         if (null === $run || ! is_string($source) || ! is_string($remoteSource)) {
             return $source;
         }
+        $this->mark($key, 'package');
         $plugin = PackageType::Plugin === $run['type'];
         $result = $plugin ? $this->inspectPlugin($source, $remoteSource, $run) : $this->inspect($source, $remoteSource, $run);
         if (! $result instanceof \WP_Error) {
@@ -481,7 +638,7 @@ final class Installer
         $this->core->deleteWorkingDir($remoteSource);
         $this->verifier->abandon($key);
 
-        return $result;
+        return $this->failProgress($key, $result);
     }
 
     /**
@@ -595,6 +752,7 @@ final class Installer
         }
         if (is_wp_error($response) || false === $response) {
             $this->log->add('install_failed', $run['repo']->full(), $run['tag'], 0, self::typeDetail($run));
+            Hooks::action(Hooks::INSTALL_FAILED, $run['key'], $run['type']->value, $run['tag'], $run['repo']->full());
             return $response;
         }
         if (InstallMode::Install === $run['mode']) {
@@ -619,8 +777,16 @@ final class Installer
         if ($mismatch) {
             $this->log->add('version_mismatch', $run['repo']->full(), $run['tag'], 0, VersionRefusal::detail($run['type'], (string) $version));
         }
+        // Recorded; the post-update check (pc_theme_release_verified) still follows in this request.
+        Hooks::action(Hooks::INSTALLED, $run['key'], $run['type']->value, $run['tag'], $run['sha'], self::modeName($run['mode']), $run['repo']->full());
 
         return $response;
+    }
+
+    /** The mode as the hooks name it: "update", "rollback", "switch" or "install". */
+    public static function modeName(InstallMode $mode): string
+    {
+        return strtolower($mode->name);
     }
 
     /**

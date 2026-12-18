@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease;
 
 use ProCoders\ThemeRelease\Core\GitHub\TlsPolicy;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Modules\Admin\Module as AdminModule;
 use ProCoders\ThemeRelease\Modules\Health\Module as HealthModule;
 use ProCoders\ThemeRelease\Modules\Lifecycle\Module as LifecycleModule;
@@ -35,7 +36,9 @@ final class Plugin
         WebhookModule::hook(static fn (): WebhookModule => new WebhookModule($s->site(), $s->secrets(), $s->checker(), $s->state(), $s->log(), $s->storage(), $s->env(), $s->mappings()));
         HealthModule::hook(static fn (): HealthModule => new HealthModule($s->health()));
         if (is_admin()) {
-            AdminModule::hook(static fn (): AdminModule => new AdminModule($s->site(), $s->secrets(), $s->offers(), $s->themes(), $s->update()->installs(), $s->health(), $s->log(), $s->mappings(), $s->state(), $s->checker(), $s->env(), $s->tokens(), $s->pending(), $s->plugins(), $s->items()));
+            AdminModule::hook(static fn (): AdminModule => new AdminModule($s->site(), $s->secrets(), $s->offers(), $s->themes(), $s->update()->installs(), $s->health(), $s->log(), $s->mappings(), $s->state(), $s->checker(), $s->env(), $s->tokens(), $s->pending(), $s->plugins(), $s->items(), $s->progress()));
         }
+        // Other code may hook in from here (HOOKS.md); nothing is built for it.
+        Hooks::action(Hooks::LOADED);
     }
 }

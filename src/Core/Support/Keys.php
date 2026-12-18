@@ -28,6 +28,11 @@ final class Keys
     /** Updates whose post-update check has not given its verdict yet, by item key (plan R3). */
     public const string PENDING = 'pc_theme_release_pending';
     /**
+     * The progress record of an item's latest update (step, state, times, messages), one option per item: this prefix
+     * plus md5 of the item key. Its own option, so a step write never races the ITEMS or PENDING options.
+     */
+    public const string PROGRESS_PREFIX = 'pc_theme_release_progress_';
+    /**
      * The storage schema (2 since plugins); 1.7.x had none. The upgrade is additive (plan R9): every 1.7.x option keeps
      * its bytes and meaning, so nothing is converted; the marker is written with the first value of a schema-2 option.
      */

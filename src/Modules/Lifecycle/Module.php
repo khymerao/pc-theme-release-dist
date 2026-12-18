@@ -6,6 +6,7 @@ namespace ProCoders\ThemeRelease\Modules\Lifecycle;
 
 use ProCoders\ThemeRelease\Core\GitHub\GitHubClient;
 use ProCoders\ThemeRelease\Core\Support\FileTree;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Core\Support\Storage;
@@ -157,6 +158,7 @@ final class Module
         }
         self::schedule();
         self::stopAutoloadingSettings();
+        Hooks::action(Hooks::ACTIVATED);
     }
 
     /**
@@ -172,6 +174,7 @@ final class Module
         if (! self::offerStays($basename, true === $networkDeactivating)) {
             Lookup::withdrawOffer($basename);
         }
+        Hooks::action(Hooks::DEACTIVATED, true === $networkDeactivating);
     }
 
     /**
@@ -198,6 +201,8 @@ final class Module
      */
     public static function uninstall(): void
     {
+        // Before anything is deleted: listeners can still read the plugin's options.
+        Hooks::action(Hooks::UNINSTALL);
         $storage = new Storage();
         self::unschedule();
         // First, while the mappings still tell which unmarked (v1.0.0) entries are the plugin's.
@@ -207,6 +212,8 @@ final class Module
             $storage->delete($option);
         }
         $storage->deleteSite(Keys::SELF_UPDATE);
+        // One progress record per item (Update now), named by a hash of the item key: deleted by their prefix.
+        $storage->deleteWithPrefix(Keys::PROGRESS_PREFIX);
         $storage->purgeTransients(Keys::PREFIX);
     }
 

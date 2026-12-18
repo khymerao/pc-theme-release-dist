@@ -123,7 +123,7 @@ final class PluginsListTable extends \WP_List_Table
 
     public function column_available(ItemStatus $status): string
     {
-        return ItemCells::available($status);
+        return ItemCells::available($status, $this->name($status));
     }
 
     /** The same Status as the Themes table (ItemCells::status()). */

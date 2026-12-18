@@ -9,6 +9,7 @@ use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Security\TokenRef;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 
@@ -314,10 +315,10 @@ final class GitHubClient
             throw new GitHubError(GitHubErrorKind::BadResponse, 0);
         }
         // Streamed into $target: a direct 200 is complete; a redirect leaves an empty file we overwrite.
-        $first = $this->authenticatedGet(self::packageUrl($repo, $sha), $target, self::DOWNLOAD_TIMEOUT);
+        $first = $this->authenticatedGet(self::packageUrl($repo, $sha), $target, self::downloadTimeout());
         $moved = self::movedTo($first);
         if (null !== $moved) {
-            $first = $this->authenticatedGet($moved, $target, self::DOWNLOAD_TIMEOUT);
+            $first = $this->authenticatedGet($moved, $target, self::downloadTimeout());
         }
         if (200 === $first['status']) {
             return;
@@ -329,7 +330,7 @@ final class GitHubClient
         if (! self::isAllowedDownloadUrl($location) || ! self::isCommitDownload($location, $sha, array_merge([$repo], $alsoNamed))) {
             throw new GitHubError(GitHubErrorKind::ForeignRedirect, $first['status']);
         }
-        $second = $this->plainGet($location, $target, self::DOWNLOAD_TIMEOUT);
+        $second = $this->plainGet($location, $target, self::downloadTimeout());
         if (200 !== $second['status']) {
             throw new GitHubError(GitHubErrorKind::Server, $second['status']);
         }
@@ -388,10 +389,10 @@ final class GitHubClient
      */
     private function apiGet(string $path): array
     {
-        $response = $this->authenticatedGet(self::API_BASE . $path, null, self::API_TIMEOUT);
+        $response = $this->authenticatedGet(self::API_BASE . $path, null, self::apiTimeout());
         $moved = self::movedTo($response);
         if (null !== $moved) {
-            $response = $this->authenticatedGet($moved, null, self::API_TIMEOUT);
+            $response = $this->authenticatedGet($moved, null, self::apiTimeout());
         }
         if (200 !== $response['status']) {
             $this->raiseFor($response);
@@ -412,6 +413,7 @@ final class GitHubClient
         $token = $this->token();
         $headers = null === $token ? self::headers() : self::headers() + ['Authorization' => 'Bearer ' . $token];
         $response = $this->http->get($url, $headers, $timeout, $saveTo, self::limit($saveTo));
+        self::announce($url, $response['status']);
         $this->remember($response);
 
         return self::sized($response, $saveTo);
@@ -461,7 +463,32 @@ final class GitHubClient
      */
     private function plainGet(string $url, ?string $saveTo, int $timeout): array
     {
-        return self::sized($this->http->get($url, self::headers(), $timeout, $saveTo, self::limit($saveTo)), $saveTo);
+        $response = $this->http->get($url, self::headers(), $timeout, $saveTo, self::limit($saveTo));
+        self::announce($url, $response['status']);
+
+        return self::sized($response, $saveTo);
+    }
+
+    /** Seconds an API call may take: 15, or 5 to 120 through the `pc_theme_release_github_api_timeout` filter. */
+    private static function apiTimeout(): int
+    {
+        return Hooks::int(Hooks::GITHUB_API_TIMEOUT, self::API_TIMEOUT, 5, 120);
+    }
+
+    /** Seconds a package download may take: 300, or 30 to 3600 through `pc_theme_release_github_download_timeout`. */
+    private static function downloadTimeout(): int
+    {
+        return Hooks::int(Hooks::GITHUB_DOWNLOAD_TIMEOUT, self::DOWNLOAD_TIMEOUT, 30, 3600);
+    }
+
+    /**
+     * The `pc_theme_release_github_response` action: the URL without its query (codeload's redirect carries a
+     * short-lived token there) and the status. The Authorization header never leaves this class.
+     */
+    private static function announce(string $url, int $status): void
+    {
+        $query = strpos($url, '?');
+        Hooks::action(Hooks::GITHUB_RESPONSE, false === $query ? $url : substr($url, 0, $query), $status);
     }
 
     /** @return array<string, string> */
@@ -526,6 +553,7 @@ final class GitHubClient
         $until = $this->rateLimitedUntil($response);
         if (null !== $until) {
             $this->setStateInt(Keys::RATE_LIMITED_UNTIL, $until);
+            Hooks::action(Hooks::GITHUB_RATE_LIMITED, $until, $this->isAnonymous());
         }
     }
 

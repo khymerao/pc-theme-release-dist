@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Domain\Release;
 
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\Storage;
 
@@ -14,6 +15,7 @@ use ProCoders\ThemeRelease\Core\Support\Storage;
  */
 final class StatusLog
 {
+    /** Rows kept by default; the `pc_theme_release_log_size` filter may set 10 to 500. */
     public const int CAP = 50;
 
     public function __construct(private readonly Storage $storage, private readonly Environment $env)
@@ -38,7 +40,12 @@ final class StatusLog
             $row['detail'] = $detail;
         }
         array_unshift($entries, $row);
-        $this->storage->set(Keys::LOG, array_slice($entries, 0, self::CAP), false);
+        $this->storage->set(Keys::LOG, array_slice($entries, 0, Hooks::int(Hooks::LOG_SIZE, self::CAP, 10, 500)), false);
+        // The row as stored (cleaned), for monitoring and notifications: never a token or a secret.
+        Hooks::action(Hooks::LOG_EVENT, $row['event'], $row['repo'], $row['tag'], $row['http'], $detail);
+        if ('' !== $row['event']) {
+            Hooks::action(Hooks::LOG_EVENT_PREFIX . $row['event'], $row['repo'], $row['tag'], $row['http'], $detail);
+        }
     }
 
     /** @return list<array{time: int, event: string, repo: string, tag: string, http: int, detail: string}> Newest first. */

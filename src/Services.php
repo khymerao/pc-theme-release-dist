@@ -34,6 +34,7 @@ use ProCoders\ThemeRelease\Modules\Update\Module as UpdateModule;
 final class Services
 {
     private ?Storage $storage = null;
+    private ?\ProCoders\ThemeRelease\Domain\Package\ProgressStore $progress = null;
     private ?Environment $env = null;
     private ?SecretVault $vault = null;
     private ?Secrets $secrets = null;
@@ -148,10 +149,15 @@ final class Services
     /** The Update module is a service too: the plugin screen's rollback and switch go through its installs(). */
     public function update(): UpdateModule
     {
-        return $this->update ??= new UpdateModule($this->site(), $this->mappings(), $this->offers(), $this->github(), $this->themes(), $this->log(), $this->env(), $this->checker(), new \ProCoders\ThemeRelease\Modules\Update\WpCoreUpgrader(), $this->plugins(), new \ProCoders\ThemeRelease\Modules\Update\Verifier($this->mappings(), $this->items(), $this->pending(), $this->log(), $this->env(), $this->plugins(), new \ProCoders\ThemeRelease\Modules\Update\SiteProbe(new \ProCoders\ThemeRelease\Modules\Update\WpLoopbackClient(), $this->env(), $this->plugins())));
+        return $this->update ??= new UpdateModule($this->site(), $this->mappings(), $this->offers(), $this->github(), $this->themes(), $this->log(), $this->env(), $this->checker(), new \ProCoders\ThemeRelease\Modules\Update\WpCoreUpgrader(), $this->plugins(), new \ProCoders\ThemeRelease\Modules\Update\Verifier($this->mappings(), $this->items(), $this->pending(), $this->log(), $this->env(), $this->plugins(), new \ProCoders\ThemeRelease\Modules\Update\SiteProbe(new \ProCoders\ThemeRelease\Modules\Update\WpLoopbackClient(), $this->env(), $this->plugins())), $this->progress());
     }
 
     /** The plugin's own update lookup: no token, no theme setting (spec C10); the source comes from code or wp-config. */
+    public function progress(): \ProCoders\ThemeRelease\Domain\Package\ProgressStore
+    {
+        return $this->progress ??= new \ProCoders\ThemeRelease\Domain\Package\ProgressStore($this->storage());
+    }
+
     public function selfUpdate(): Lookup
     {
         return $this->selfUpdate ??= new Lookup(new WpHttpClient(), $this->storage(), $this->env(), Source::fromEnvironment($this->env()));

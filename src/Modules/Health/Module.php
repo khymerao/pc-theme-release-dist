@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ProCoders\ThemeRelease\Modules\Health;
 
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Domain\Status\Health;
 use ProCoders\ThemeRelease\Domain\Status\HealthItem;
 
@@ -127,6 +128,12 @@ final class Module
      */
     private static function result(string $test, array $items): array
     {
+        // Other code may add its own lines to a test (or drop one); only HealthItem objects count.
+        $filtered = Hooks::filter(Hooks::HEALTH_ITEMS, $items, $test);
+        if (is_array($filtered)) {
+            $statuses = [HealthItem::GOOD, HealthItem::RECOMMENDED, HealthItem::CRITICAL];
+            $items = array_values(array_filter($filtered, static fn (mixed $item): bool => $item instanceof HealthItem && in_array($item->status, $statuses, true)));
+        }
         $description = '';
         foreach ($items as $item) {
             $description .= '<p>' . esc_html($item->label) . '</p>';

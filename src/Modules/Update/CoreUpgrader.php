@@ -19,6 +19,19 @@ interface CoreUpgrader
      */
     public function upgrade(string $key, PackageType $type, string $title): bool|\WP_Error;
 
+    /**
+     * The Update now dialog's run (owner, 2026-12-18): core's single Theme_Upgrader::upgrade() or
+     * Plugin_Upgrader::upgrade() of one item, with a skin that prints nothing and hands every line it would print to
+     * $onMessage. Its return value is not the result (the install record and the check are); a WP_Error carries the
+     * reason core stopped with.
+     *
+     * @param \Closure(string): void $onMessage
+     */
+    public function updateQuietly(string $key, PackageType $type, \Closure $onMessage): bool|\WP_Error;
+
+    /** Whether the upgrader lock is held and younger than its lifetime, compared as core's create_lock() does. */
+    public function lockAlive(int $now): bool;
+
     /** Runs core's Plugin_Upgrader::install() for a package not installed yet (left inactive); true on success. */
     public function installPlugin(string $package, string $title): bool|\WP_Error;
 

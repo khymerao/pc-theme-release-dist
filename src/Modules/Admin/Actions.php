@@ -10,6 +10,7 @@ use ProCoders\ThemeRelease\Core\Security\SecretKind;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Support\Environment;
 use ProCoders\ThemeRelease\Core\Support\FileTree;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
@@ -29,6 +30,7 @@ use ProCoders\ThemeRelease\Domain\Status\Offers;
 use ProCoders\ThemeRelease\Domain\Status\ItemStatus;
 use ProCoders\ThemeRelease\Domain\Package\InstallRecord;
 use ProCoders\ThemeRelease\Domain\Package\MappingRepository;
+use ProCoders\ThemeRelease\Domain\Package\ProgressStore;
 use ProCoders\ThemeRelease\Domain\Package\Themes;
 use ProCoders\ThemeRelease\Domain\Package\VersionRefusal;
 use ProCoders\ThemeRelease\Modules\Update\InstallFlow;
@@ -54,6 +56,7 @@ final class Actions
         private readonly PendingStore $pending,
         private readonly Plugins $plugins,
         private readonly ItemStore $items,
+        private readonly ProgressStore $progress,
     ) {
     }
 
@@ -81,9 +84,11 @@ final class Actions
             $tab = Tab::Plugins;
         }
         $context = $action->carriesItem() ? [Action::ITEM_CONTEXT_KEY => $input->item()] : [];
+        $item = $action->actsOnItem() ? $input->item() : '';
         try {
             $code = $this->run($action, $input);
         } catch (ValidationError $error) {
+            Hooks::action(Hooks::ADMIN_ACTION_FAILED, $action->value, $error->reason, $item);
             $keep = $context;
             foreach ($action->keptFields() as $field) {
                 $keep[$field] = $input->text($field);
@@ -97,6 +102,8 @@ final class Actions
             // The theme is now managed in the folder it moved to: the answer is about that one.
             $context = [Action::ITEM_CONTEXT_KEY => $input->text(ThemeFolder::FIELD)];
         }
+        // Done and stored: an audit trail or a notification may follow (nothing secret is passed).
+        Hooks::action(Hooks::ADMIN_ACTION, $action->value, $code->value, $item);
         Module::redirect($code, $tab, $context);
     }
 
@@ -209,6 +216,7 @@ final class Actions
             : $this->mappings->add($input->text('theme'), $input->text('repo'), $branches, $identify);
         // Themes keep 1.7.1's log rows (no detail).
         $this->log->add('mapping_added', $mapping->repo->full(), '', 0, self::pluginDetail($mapping));
+        Hooks::action(Hooks::ITEM_ADDED, $mapping);
         $this->offerItemSecret($mapping);
         if ($this->site->isOperational()) {
             $this->checker->checkRepo($mapping->repo, 'mapping_added');
@@ -239,6 +247,11 @@ final class Actions
     /** @throws ValidationError */
     private function removeMapping(string $key): MessageCode
     {
+        // Its update runs now (a live lock): the run would record an item that is gone.
+        $record = $this->progress->view($key, $this->env->now(), $this->installs->lockAlive());
+        if (null !== $record && ProgressStore::RUNNING === $record['state']) {
+            throw new ValidationError('item_updating');
+        }
         $removed = $this->removeItem($key) ?? throw new ValidationError('mapping_gone');
 
         return PackageType::Plugin === $removed->type ? MessageCode::PluginRemoved : MessageCode::MappingRemoved;
@@ -262,6 +275,7 @@ final class Actions
         // Themes keep 1.7.1's log rows (no detail).
         $this->log->add('mapping_removed', $removed->repo->full(), '', 0, self::pluginDetail($removed));
         UpdateTransient::refresh();
+        Hooks::action(Hooks::ITEM_REMOVED, $removed);
 
         return $removed;
     }
@@ -275,6 +289,7 @@ final class Actions
         $this->secrets->deleteItemSecret($key);
         $this->tokens->removeOwn($key);
         $this->items->forget($key);
+        $this->progress->delete($key);
         $pending = $this->pending->get($key);
         $this->pending->remove($key);
         $backup = is_array($pending) && is_string($pending['backup'] ?? null) ? $pending['backup'] : '';

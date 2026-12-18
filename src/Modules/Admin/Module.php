@@ -7,11 +7,13 @@ namespace ProCoders\ThemeRelease\Modules\Admin;
 use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
 use ProCoders\ThemeRelease\Domain\Package\ItemStore;
 use ProCoders\ThemeRelease\Domain\Package\PendingStore;
+use ProCoders\ThemeRelease\Domain\Package\ProgressStore;
 use ProCoders\ThemeRelease\Domain\Package\Plugins;
 use ProCoders\ThemeRelease\Domain\Release\Checker;
 use ProCoders\ThemeRelease\Domain\Release\Tokens;
@@ -46,6 +48,7 @@ final class Module
     private readonly Screen $screen;
     private readonly Actions $actions;
     private readonly MappingRepository $mappings;
+    private readonly UpdateRequests $updates;
 
     /** Whether ProCoders Release is network-activated (plugin management on multisite needs it, spec D17). */
     private static bool $networkActive = false;
@@ -66,11 +69,14 @@ final class Module
         PendingStore $pending,
         Plugins $plugins,
         ItemStore $items,
+        ProgressStore $progress,
     ) {
         $this->mappings = $mappings;
+        $this->updates = new UpdateRequests($mappings, $offers, $installs, $progress, $env);
+        UpdateDialog::watch(static fn (string $key): ?array => $progress->view($key, $env->now(), $installs->lockAlive()));
         $webhooks = new WebhookSetup($secrets, $health);
         $this->screen = new Screen($site, $secrets, $offers, $health, $log, $mappings, new ThemesTab($offers, $themes, $webhooks, $tokens, $site), new PluginsTab($offers, $plugins, $mappings, $tokens, $webhooks, $site), new ConfirmationView($site, $offers, $themes, $plugins, $installs, $mappings), $themes, $plugins, $webhooks);
-        $this->actions = new Actions($site, $secrets, $mappings, $state, $offers, $checker, $log, $env, $themes, $installs, $tokens, $pending, $plugins, $items);
+        $this->actions = new Actions($site, $secrets, $mappings, $state, $offers, $checker, $log, $env, $themes, $installs, $tokens, $pending, $plugins, $items, $progress);
         self::$networkActive = $plugins->selfNetworkActive();
     }
 
@@ -97,6 +103,39 @@ final class Module
         foreach (Action::adminPost() as $action) {
             add_action('admin_post_' . $action->value, [self::class, 'onAdminPost']);
         }
+        // The Update now dialog: the run and its progress (UpdateRequests), logged-in admins only.
+        add_action('wp_ajax_' . UpdateRequests::START, [self::class, 'onUpdateStart']);
+        add_action('wp_ajax_' . UpdateRequests::POLL, [self::class, 'onUpdatePoll']);
+    }
+
+    /** `wp_ajax_pctr_update_now`. */
+    public static function onUpdateStart(): void
+    {
+        self::sendJson(self::instance()->updates->start(Input::fromGlobals()));
+    }
+
+    /** `wp_ajax_pctr_update_progress`: a GET; its fields are read from the query. */
+    public static function onUpdatePoll(): void
+    {
+        $method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_key(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
+        // Nonce and capability are verified by UpdateRequests before any value is used.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        $query = 'GET' === $method ? wp_unslash($_GET) : [];
+        self::sendJson(self::instance()->updates->poll(new Input($method, $query)));
+    }
+
+    /** @param array{status: int, body: array<string, mixed>} $answer */
+    private static function sendJson(array $answer): never
+    {
+        nocache_headers();
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private');
+        wp_send_json($answer['body'], $answer['status']);
+    }
+
+    /** Whether ProCoders Release is network-activated (plugin management on a network needs it). */
+    public static function networkActive(): bool
+    {
+        return self::$networkActive;
     }
 
     /** The module, built on the first hook that needs it. */
@@ -218,8 +257,11 @@ final class Module
             return false;
         }
 
-        return current_user_can('manage_options')
+        $allowed = current_user_can('manage_options')
             && (current_user_can('update_themes') || ! wp_is_file_mod_allowed('pc_theme_release_install'));
+
+        // Other code may keep the screen to fewer people (named admins only); it can never let anyone else in.
+        return Hooks::allows(Hooks::CAN_MANAGE, $allowed, get_current_user_id());
     }
 
     /** `admin_menu`. Users without both capabilities get no menu entry and core's own "not allowed" page. */

@@ -7,6 +7,7 @@ namespace ProCoders\ThemeRelease\Domain\Status;
 use ProCoders\ThemeRelease\Core\Config\Channel;
 use ProCoders\ThemeRelease\Core\Config\SiteContext;
 use ProCoders\ThemeRelease\Core\GitHub\RepoName;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Domain\Release\ChannelRelease;
 use ProCoders\ThemeRelease\Domain\Release\RepoState;
@@ -101,6 +102,10 @@ final class Offers
         // A tag an automatic rollback refused is not offered again while it names that commit (C19, R11).
         $failed = $this->failedOffer($offer, $mapping);
         if (null !== $failed) {
+            [$offer, $switchTarget] = [null, null];
+        }
+        // Other code may hold an offer back (a release window, a change freeze); it can never add one.
+        if (null !== $offer && ! Hooks::allows(Hooks::OFFER_ALLOWED, true, $offer->tag, $mapping->key, $mapping->type->value, $mapping->repo->full())) {
             [$offer, $switchTarget] = [null, null];
         }
         $tokenId = $this->tokens->ref($mapping)->id;

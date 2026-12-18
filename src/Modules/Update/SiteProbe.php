@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ProCoders\ThemeRelease\Modules\Update;
 
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Domain\Package\Plugins;
 
@@ -22,6 +23,10 @@ final class SiteProbe
     public const int BUDGET = 60;
     /** Sites probed besides the main site on a network (D14). */
     public const int MAX_SITES = 10;
+    /** Pages of this site the `pc_theme_release_probe_urls` filter may add. */
+    public const int MAX_EXTRA_URLS = 10;
+    /** How bad each verdict is: a filter may move a verdict right, never left. */
+    private const array SEVERITY = ['pass' => 0, 'unknown' => 1, 'fatal' => 2];
 
     public function __construct(
         private readonly LoopbackClient $client,
@@ -32,15 +37,76 @@ final class SiteProbe
 
     /**
      * Probes every target of the item within the budget: 'pass' (all true), 'fatal' (one reported an error type) or
-     * 'unknown' (anything else), with the error's short detail and the number of targets skipped.
+     * 'unknown' (anything else), with the error's short detail and the number of targets skipped. The
+     * `pc_theme_release_probe_result` filter may then make the verdict worse (a smoke test of its own), never better.
      *
      * @return array{state: string, detail: string, skipped: int}
      */
     public function probe(string $key, PackageType $type): array
     {
+        return self::worsened($this->observe($key, $type), $key, $type);
+    }
+
+    /**
+     * The verdict a `pc_theme_release_probe_result` listener returned, when it is at least as bad as the probe's own:
+     * "pass" may become "unknown" or "fatal", "unknown" may become "fatal", "fatal" stays. The skipped count stays.
+     *
+     * @param array{state: string, detail: string, skipped: int} $verdict
+     * @return array{state: string, detail: string, skipped: int}
+     */
+    private static function worsened(array $verdict, string $key, PackageType $type): array
+    {
+        $filtered = Hooks::filter(Hooks::PROBE_RESULT, $verdict, $key, $type->value);
+        if (! is_array($filtered)) {
+            return $verdict;
+        }
+        $state = is_string($filtered['state'] ?? null) ? $filtered['state'] : '';
+        if (! isset(self::SEVERITY[$state]) || self::SEVERITY[$state] <= self::SEVERITY[$verdict['state']]) {
+            return $verdict;
+        }
+        $detail = is_string($filtered['detail'] ?? null) ? $filtered['detail'] : '';
+
+        return ['state' => $state, 'detail' => substr(trim($detail), 0, 100), 'skipped' => $verdict['skipped']];
+    }
+
+    /**
+     * Pages of this site the `pc_theme_release_probe_urls` filter adds to the check (a shop's checkout, a landing
+     * page): http(s) URLs on the host of home_url() only, at most MAX_EXTRA_URLS, none twice.
+     *
+     * @param list<string> $known
+     * @return list<string>
+     */
+    private static function extraUrls(string $key, PackageType $type, array $known): array
+    {
+        $urls = Hooks::filter(Hooks::PROBE_URLS, [], $key, $type->value);
+        $host = strtolower((string) wp_parse_url(home_url('/'), PHP_URL_HOST));
+        $extra = [];
+        foreach (is_array($urls) ? $urls : [] as $url) {
+            if (! is_string($url) || in_array($url, $known, true) || in_array($url, $extra, true)) {
+                continue;
+            }
+            $scheme = strtolower((string) wp_parse_url($url, PHP_URL_SCHEME));
+            if (in_array($scheme, ['http', 'https'], true) && '' !== $host && strtolower((string) wp_parse_url($url, PHP_URL_HOST)) === $host) {
+                $extra[] = $url;
+            }
+        }
+
+        return array_slice($extra, 0, self::MAX_EXTRA_URLS);
+    }
+
+    /**
+     * The probes themselves (see probe()).
+     *
+     * @return array{state: string, detail: string, skipped: int}
+     */
+    private function observe(string $key, PackageType $type): array
+    {
         $targets = [[0, home_url('/')]];
         if (is_admin() && ! wp_doing_cron() && ! (defined('WP_CLI') && true === constant('WP_CLI'))) {
             $targets[] = [0, admin_url()];
+        }
+        foreach (self::extraUrls($key, $type, array_column($targets, 1)) as $url) {
+            $targets[] = [0, $url];
         }
         // On a network: the other sites where the item is active, at most MAX_SITES; the rest count "not verified" (D19).
         [$sites, $more] = $this->otherSites($key, $type);

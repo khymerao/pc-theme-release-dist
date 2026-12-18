@@ -100,7 +100,15 @@ repository) can never update with the check on.
   no tag of this site's channel (staging takes `v1.2.3-rc.1`, production `v1.2.3`), so there is nothing to install or
   change to.
 
-- **Update**: the usual WordPress update notice.
+- **Update**: the usual WordPress update notice, or **Update now** under the offered tag in the **Available** column:
+  the update runs on the server while a window shows its steps (download from GitHub, the package check, the backup
+  and the site checks where the item has them, installing, done) with the same backup, checks and automatic
+  rollback as Dashboard -> Updates. The window cannot be closed while the update runs; leaving the page does not stop
+  it. When it ends, **Close** reloads the list; a failed step is marked and its reason shown, with WordPress's own
+  messages under **Details**. While an item updates (from this window, Dashboard -> Updates or WP-CLI) its row shows
+  **Updating…** and the current step, **Show progress** opens the window again, and **Remove** is refused until it
+  finishes. Shown to users who may update themes (or plugins) when file changes are allowed; without JavaScript, or
+  where WordPress asks for FTP/SSH details, the button opens WordPress's update page instead.
 - **Change version** (theme or plugin row) -> tag -> **Review…** -> **Roll back and freeze** (an older tag) or
   **Install and freeze** (a newer one). The item is frozen until **Unfreeze**.
 - Theme on a tag from the other channel: **Update all** installs this channel's newest tag, even a lower one;
@@ -214,6 +222,14 @@ define( 'PCTR_SELF_UPDATE_BRANCH', 'next' );                     // default main
 The branch name may use letters, digits, `.`, `_`, `-` and `/` (at most 100 characters; no part may be empty or start
 with `.` or `-`, no `..`, not ending in `.lock`). The branch is where the version is read; the package is still the tag archive `v<version>` of that repository. An
 invalid value is ignored (the default is used) and **Health & log** says so.
+
+## Hooks for developers
+
+Actions and filters let other code react to the plugin (a Slack message on every update or automatic rollback, an
+audit trail of admin actions), hold releases back (a change freeze, an install window), check more pages after an
+update and roll back on a custom smoke test, add lines to Site Health, or tune timeouts and limits. They can only narrow
+what the plugin allows: no hook changes a token, a secret, the update source or the package. Every hook, its arguments
+and examples: [`HOOKS.md`](HOOKS.md).
 
 ## Notes
 

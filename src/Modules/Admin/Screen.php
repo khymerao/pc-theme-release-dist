@@ -13,6 +13,7 @@ use ProCoders\ThemeRelease\Core\Security\SecretKind;
 use ProCoders\ThemeRelease\Core\Security\Secrets;
 use ProCoders\ThemeRelease\Core\Security\SecretSource;
 use ProCoders\ThemeRelease\Core\Support\Environment;
+use ProCoders\ThemeRelease\Core\Support\Hooks;
 use ProCoders\ThemeRelease\Core\Support\Keys;
 use ProCoders\ThemeRelease\Core\Support\PackageType;
 use ProCoders\ThemeRelease\Core\Support\ValidationError;
@@ -110,6 +111,15 @@ final class Screen
             $this->renderHostConfirmation();
         }
         $this->renderTabs($tab);
+        // Other code may add its own panels above or below a tab's content (it escapes what it prints).
+        Hooks::action(Hooks::ADMIN_TAB_BEFORE, $tab->value);
+        $this->renderTabContent($current, $tab);
+        Hooks::action(Hooks::ADMIN_TAB_AFTER, $tab->value);
+    }
+
+    /** The content of one tab: Settings, Health, the Add form or the Themes & Plugins list view. */
+    private function renderTabContent(Tab $current, Tab $tab): void
+    {
         if (Tab::Settings === $tab) {
             echo '<div id="channel">';
             $this->renderChannel();
@@ -137,6 +147,10 @@ final class Screen
         $this->themes->render($shown);
         $this->renderSection(Tab::Plugins, count($this->offers->ofType(PackageType::Plugin)));
         $this->plugins->render($shown);
+        if (UpdateDialog::anyAllowed($this->offers->all())) {
+            // Back to the merged tab itself (an old tab=themes or tab=plugins address shows the same page).
+            UpdateDialog::render(Tab::Items->url());
+        }
     }
 
     /**
